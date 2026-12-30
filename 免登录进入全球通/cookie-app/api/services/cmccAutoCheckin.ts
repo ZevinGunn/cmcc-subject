@@ -55,7 +55,7 @@ export type CmccAutoCheckinResult = {
 }
 
 const CAPABILITIES: CmccAutoCheckinCapability[] = [
-  { id: 'sign', label: '主签到、累计奖励、AI 豆任务、拓展活动和周三拼图', script: 'cmcc_sign.py', sideEffect: true, credential: 'cmccAppCookie', notes: '默认包含 tasks/games/wed/seed/gold 子流程' },
+  { id: 'sign', label: '主签到、累计奖励、AI 豆任务和拓展活动', script: 'cmcc_sign.py', sideEffect: true, credential: 'cmccAppCookie', notes: '默认包含 tasks/games/seed/gold 子流程；周三拼图已下线' },
   { id: 'wed', label: '周三充值日拼图和抽奖', script: 'cmcc_wed.py', sideEffect: true, credential: 'cmccAppCookie', notes: '周三活动会话；可在 dry-run 下只查询' },
   { id: 'seed', label: 'AI 豆苗养成记', script: 'cmcc_seed.py', sideEffect: true, credential: 'wedRechargeCookie', notes: '需要活动票据；缺少票据时明确跳过' },
   { id: 'gold', label: '签到专属 AI 豆兑换话费券', script: 'cmcc_gold.py', sideEffect: true, credential: 'cmccAppCookie', notes: 'dry-run 只查询余额和档位' },
@@ -126,9 +126,28 @@ function summarizeOperationResults(
     .join('；')
 }
 
+function extractCookieValue(value: string | undefined, names: string[]): string {
+  const raw = String(value || '').trim()
+  if (!raw) return ''
+  for (const name of names) {
+    const match = raw.match(new RegExp(`(?:^|[;\\s,])${name}\\s*=\\s*([^;\\s,]+)`, 'i'))
+    if (match?.[1]) return match[1].trim()
+  }
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    for (const name of names) {
+      const candidate = parsed[name] ?? parsed[name.toLowerCase()]
+      if (typeof candidate === 'string' && candidate.trim()) return candidate.trim()
+    }
+  } catch {
+    // 普通 Cookie 字符串不是 JSON，继续返回原值。
+  }
+  return raw
+}
+
 function buildConfig(account: AccountRecord): Record<string, unknown> {
   return {
-    app_token: account.cmccAppCookie || '',
+    app_token: extractCookieValue(account.cmccAppCookie, ['app_token', 'appToken', 'token']),
     phone: account.phone,
     // 周三活动凭据在 cookie-app 中对应独立的活动会话字段。
     coc3_ticket: account.wedRechargeCookie || '',
@@ -138,7 +157,7 @@ function buildConfig(account: AccountRecord): Record<string, unknown> {
     app_version_code: process.env.CMCC_AUTO_CHECKIN_APP_VERSION || '12.5.2',
     activity_id: process.env.CMCC_AUTO_CHECKIN_ACTIVITY_ID || '1021122301',
     channel_id: process.env.CMCC_AUTO_CHECKIN_CHANNEL_ID || 'P00000109876',
-    fee_session_cookie: '',
+    fee_session_cookie: extractCookieValue(account.cookie, ['jsessionid-cmcc', 'JSESSIONID']),
     serverchan_sendkey: '',
     bark_url: '',
   }
@@ -153,7 +172,10 @@ function runScript(args: {
   timeoutMs: number
 }): Promise<{ exitCode: number | null; output: string; timedOut: boolean }> {
   return new Promise((resolve) => {
-    const child = spawn(args.python, [args.script, '--config', args.configPath, ...args.extraArgs], {
+    const entry = process.platform === 'darwin' && args.python !== process.execPath
+      ? [fileURLToPath(new URL('../../deploy/direct_network.py', import.meta.url)), args.script]
+      : [args.script]
+    const child = spawn(args.python, [...entry, '--config', args.configPath, ...args.extraArgs], {
       cwd: args.cwd,
       env: { ...process.env, PYTHONUNBUFFERED: '1' },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -188,9 +210,9 @@ function runScript(args: {
 
 function operationArgs(operation: CmccAutoCheckinOperation, params: CmccAutoCheckinParams): string[] {
   const args: string[] = []
-  if (params.dryRun !== false) args.push('--dry-run')
+  if (params.dryRun !== false && operation !== 'fee') args.push('--dry-run')
   if (operation === 'sign' && params.includeAllSignTasks !== false) {
-    args.push('--tasks', '--games', '--wed', '--seed', '--gold')
+    args.push('--tasks', '--games', '--seed', '--gold')
   }
   return args
 }
@@ -223,8 +245,8 @@ export async function executeCmccAutoCheckin(args: {
         operationResults.push({ operation, status: 'skipped', message: '缺少周三活动票据（wedRechargeCookie）' })
         continue
       }
-      if (operation === 'fee') {
-        operationResults.push({ operation, status: 'skipped', message: '缺少话费查询专用 jsessionid-cmcc，未尝试使用其他 CK 替代' })
+      if (operation === 'fee' && !extractCookieValue(args.account.cookie, ['jsessionid-cmcc', 'JSESSIONID'])) {
+        operationResults.push({ operation, status: 'skipped', message: '缺少话费查询专用 jsessionid-cmcc，未尝试使用其他凭据替代' })
         continue
       }
       const scriptPath = path.join(root, capability.script)
@@ -270,6 +292,7 @@ export async function executeCmccAutoCheckin(args: {
 
 export const __test__ = {
   buildConfig,
+  extractCookieValue,
   getReferenceRoot,
   operationArgs,
   redactOutput,

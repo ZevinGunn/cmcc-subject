@@ -6,6 +6,7 @@
     "backend"
   ],
   "scripts": {
+    "test": "node --test test/workspaces.test.cjs backend/test/syntax.test.cjs",
     "dev": "concurrently \"npm run dev --workspace backend\" \"npm run dev --workspace frontend\"",
     "build": "npm run build --workspace frontend && npm run build --workspace backend",
     "start": "npm run start --workspace backend"

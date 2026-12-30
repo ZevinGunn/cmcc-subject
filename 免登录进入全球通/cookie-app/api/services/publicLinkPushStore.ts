@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
@@ -56,11 +57,19 @@ async function atomicWriteJson(filePath: string, data: unknown): Promise<void> {
   const dir = path.dirname(filePath)
   await fs.mkdir(dir, { recursive: true })
   const tmpPath = `${filePath}.tmp-${crypto.randomUUID()}`
-  await fs.writeFile(tmpPath, JSON.stringify(data, null, 2), 'utf8')
-  await fs.rename(tmpPath, filePath)
+  const file = await fs.open(tmpPath, 'wx', 0o600)
+  try {
+    try {
+      await file.writeFile(JSON.stringify(data, null, 2), 'utf8')
+    } finally {
+      await file.close()
+    }
+    await fs.rename(tmpPath, filePath)
+  } catch (error) {
+    await fs.rm(tmpPath, { force: true }).catch(() => undefined)
+    throw error
+  }
 }
-
-import crypto from 'node:crypto'
 
 function normalizeConfig(linkId: string, raw?: Partial<PublicLinkPushConfig>): PublicLinkPushConfig {
   return {
@@ -107,27 +116,17 @@ let cache:
     }
   | undefined
 
-async function loadStore(): Promise<StoreFileV1> {
-  const storePath = resolveStorePath()
+async function loadStore(storePath = resolveStorePath()): Promise<StoreFileV1> {
   const now = Date.now()
   if (cache && cache.path === storePath && now - cache.loadedAtMs < 1500) {
     return cache.store
   }
+  const previous = cache
   const raw = await safeReadJson(storePath)
   const store = ensureStoreShape(raw)
-  cache = { path: storePath, loadedAtMs: now, store }
+  // A slower read must not replace a snapshot committed while the file was being read.
+  if (cache === previous) cache = { path: storePath, loadedAtMs: now, store }
   return store
-}
-
-async function saveStore(store: StoreFileV1): Promise<void> {
-  const storePath = resolveStorePath()
-  const next: StoreFileV1 = {
-    version: 1,
-    updatedAt: nowIso(),
-    items: store.items,
-  }
-  await atomicWriteJson(storePath, next)
-  cache = { path: storePath, loadedAtMs: Date.now(), store: next }
 }
 
 export async function getPublicLinkPushConfig(linkId: string): Promise<PublicLinkPushConfig> {
@@ -135,7 +134,7 @@ export async function getPublicLinkPushConfig(linkId: string): Promise<PublicLin
   return normalizeConfig(linkId, store.items[linkId])
 }
 
-export async function setPublicLinkPushConfig(args: {
+type PushUpdate = {
   linkId: string
   pushplusToken?: string
   pushplusEnabled?: boolean
@@ -148,8 +147,21 @@ export async function setPublicLinkPushConfig(args: {
   redirectEnabled?: boolean
   redirectUrl?: string
   redirectNote?: string
-}): Promise<PublicLinkPushConfig> {
-  const store = await loadStore()
+}
+
+// Serialize the entire read/merge/replace operation in this process, including a cold cache.
+let pendingWrite: Promise<void> = Promise.resolve()
+
+export function setPublicLinkPushConfig(args: PushUpdate): Promise<PublicLinkPushConfig> {
+  const storePath = resolveStorePath()
+  const update = { ...args }
+  const write = pendingWrite.then(() => persistUpdate(storePath, update))
+  pendingWrite = write.then(() => undefined, () => undefined)
+  return write
+}
+
+async function persistUpdate(storePath: string, args: PushUpdate): Promise<PublicLinkPushConfig> {
+  const store = await loadStore(storePath)
   const prev = normalizeConfig(args.linkId, store.items[args.linkId])
   const next = normalizeConfig(args.linkId, {
     ...prev,
@@ -166,9 +178,14 @@ export async function setPublicLinkPushConfig(args: {
     redirectNote: args.redirectNote ?? prev.redirectNote,
     updatedAt: nowIso(),
   })
-  store.items[args.linkId] = next
-  await saveStore(store)
-  return next
+  const updated: StoreFileV1 = {
+    version: 1,
+    updatedAt: nowIso(),
+    items: { ...store.items, [args.linkId]: next },
+  }
+  await atomicWriteJson(storePath, updated)
+  cache = { path: storePath, loadedAtMs: Date.now(), store: updated }
+  return { ...next }
 }
 
 export async function listPublicLinkPushConfigs(): Promise<Record<string, PublicLinkPushConfig>> {

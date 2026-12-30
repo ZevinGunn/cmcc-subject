@@ -1,0 +1,73 @@
+.catalog {
+  container: catalog / inline-size;
+  display: grid;
+  gap: 16px;
+  color: var(--ink);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.catalog > *, .catalog-columns, .catalog li > div { min-width: 0; }
+.catalog section { padding: 16px 20px; }
+.catalog header, .catalog-numbers, .catalog li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.catalog h2 { font-size: 15px; font-weight: 600; }
+.catalog strong { font-size: 14px; font-weight: 600; }
+.catalog p, .catalog small {
+  display: block;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.catalog p, .catalog .ant-alert { margin-block: 6px; }
+.catalog header p { margin: 2px 0 0; }
+.catalog a {
+  color: var(--brand);
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  gap: 5px;
+}
+.catalog a:hover { text-decoration: underline; }
+.catalog-daily-rows, .catalog-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.catalog-daily-rows {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  margin-top: 14px;
+  gap: 28px;
+}
+.catalog-daily-rows > div { display: grid; gap: 6px; }
+.catalog .ant-progress { margin: 0; }
+.catalog-agenda header { min-height: 32px; }
+.catalog ul { margin-top: 6px; }
+.catalog li, .catalog-global-row { border-top: 1px solid var(--line); padding: 12px 0; }
+.catalog li:last-child, .catalog-global-row:last-child { padding-bottom: 0; }
+.catalog li > div { flex: 1 1 120px; }
+.catalog time { white-space: nowrap; margin-left: auto; }
+.catalog-global-row {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 10px;
+}
+.catalog-global-row .ant-progress { grid-column: 1 / -1; }
+
+@container catalog (max-width: 760px) {
+  .catalog-columns { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .catalog section { padding: 14px; }
+}
+@container catalog (max-width: 550px) {
+  .catalog-daily-rows { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .catalog .ant-btn, .catalog a { min-height: 36px; }
+  .catalog-daily .ant-btn { flex: 1 0 auto; }
+}

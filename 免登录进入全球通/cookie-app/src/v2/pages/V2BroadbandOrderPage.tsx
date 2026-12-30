@@ -1,3 +1,5 @@
+import { useDialogDismiss } from '@/hooks/useDialogDismiss'
+import { broadbandErrorDialog } from '../lib/operationFailure'
 import PhoneInput from '@/components/PhoneInput'
 import {
   AlertTriangle,
@@ -24,7 +26,6 @@ import MessageDialog, { type MessageDialogState } from '@/components/MessageDial
 import { cn } from '@/lib/utils'
 import V2SearchableAccountSelect from '../components/V2SearchableAccountSelect'
 import V2OrderResponseDetails, { orderFailureResponse } from '../components/V2OrderResponseDetails'
-import { ApiClientError } from '../lib/api'
 import type { BusinessOrderAccount } from '../lib/businessOrderApi'
 import {
   commitBroadbandOrder,
@@ -134,18 +135,6 @@ function localDateMinimum(): string {
   const today = new Date()
   const offset = today.getTimezoneOffset() * 60_000
   return new Date(today.getTime() - offset).toISOString().slice(0, 10)
-}
-
-function errorDialog(error: unknown): MessageDialogState {
-  if (error instanceof ApiClientError) {
-    return {
-      type: 'error',
-      title: '操作失败',
-      message: error.requestId ? `${error.message}（请求 ${error.requestId}）` : error.message,
-      errorCode: error.errorCode,
-    }
-  }
-  return { type: 'error', title: '操作失败', message: error instanceof Error ? error.message : '请求失败' }
 }
 
 function parseFields(value: string): BroadbandJsonObject {
@@ -262,19 +251,7 @@ function BroadbandProductConfigDialog({
   onClose: () => void
   onApply: () => void
 }) {
-  useEffect(() => {
-    if (!product) return
-    const previousOverflow = document.body.style.overflow
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busy) onClose()
-    }
-    document.body.style.overflow = 'hidden'
-    document.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.body.style.overflow = previousOverflow
-      document.removeEventListener('keydown', onKeyDown)
-    }
-  }, [busy, onClose, product])
+  useDialogDismiss(onClose, { open: Boolean(product), saving: busy })
 
   if (!product || typeof document === 'undefined') return null
   return createPortal(
@@ -361,7 +338,7 @@ export default function V2BroadbandOrderPage({
     void loadBroadbandConfigs().then((data) => {
       setConfigs(data.configs)
       setCanManage(data.canManage)
-    }).catch((error) => setMessage(errorDialog(error)))
+    }).catch((error) => setMessage(broadbandErrorDialog(error)))
   }, [])
 
   useEffect(() => {
@@ -378,7 +355,7 @@ export default function V2BroadbandOrderPage({
       success?.(next)
     } catch (error) {
       failure?.(error)
-      setMessage(errorDialog(error))
+      setMessage(broadbandErrorDialog(error))
     } finally {
       setBusy('')
     }
@@ -398,7 +375,7 @@ export default function V2BroadbandOrderPage({
       setCaptcha('')
       setFieldsText(EMPTY_FIELDS)
     } catch (error) {
-      setMessage(errorDialog(error))
+      setMessage(broadbandErrorDialog(error))
     } finally {
       setBusy('')
     }
@@ -443,7 +420,7 @@ export default function V2BroadbandOrderPage({
     try {
       fields = parseFields(configuringFieldsText)
     } catch (error) {
-      setMessage(errorDialog(error))
+      setMessage(broadbandErrorDialog(error))
       return
     }
     const product = configuringProduct
@@ -480,7 +457,7 @@ export default function V2BroadbandOrderPage({
       setEditorMode('')
       setMessage({ type: 'success', title: '配置已保存', message: `${config.displayName} 已加入宽带产品配置` })
     } catch (error) {
-      setMessage(errorDialog(error))
+      setMessage(broadbandErrorDialog(error))
     } finally {
       setBusy('')
     }
@@ -695,7 +672,7 @@ export default function V2BroadbandOrderPage({
               {session.balanceWarning ? <div className="flex min-w-0 items-start gap-2 text-xs text-amber-800"><AlertTriangle className="h-4 w-4 shrink-0" /><span className="break-words">上游要求确认余额扣费：{session.balanceWarning}</span></div> : <span className="text-xs text-zinc-500">准备步骤会执行实时资格校验并建立上游订单上下文</span>}
               <ActionButton icon={Settings2} busy={busy === 'prepare'} onClick={() => {
                 let fields: BroadbandJsonObject
-                try { fields = parseFields(fieldsText) } catch (error) { setMessage(errorDialog(error)); return }
+                try { fields = parseFields(fieldsText) } catch (error) { setMessage(broadbandErrorDialog(error)); return }
                 if (flowType === 'install') {
                   const validation = validateInstallForm(installForm)
                   if (validation) { setMessage({ type: 'error', title: '装机信息不完整', message: validation }); return }
@@ -717,7 +694,7 @@ export default function V2BroadbandOrderPage({
                 <label className="space-y-1.5"><span className="text-xs font-medium text-zinc-700">输入“{flowType === 'install' ? '确认订购' : '确认续约'}”</span><input value={confirmationText} onChange={(event) => setConfirmationText(event.target.value)} className="h-11 w-full rounded-md border border-zinc-300 px-3 text-sm outline-none focus:border-red-600 focus:ring-2 focus:ring-red-100" /></label>
                 <ActionButton danger icon={ShieldAlert} busy={busy === 'commit'} disabled={!accepted || captcha.length !== 4 || confirmationText !== (flowType === 'install' ? '确认订购' : '确认续约')} onClick={() => {
                   let fields: BroadbandJsonObject
-                  try { fields = parseFields(fieldsText) } catch (error) { setMessage(errorDialog(error)); return }
+                  try { fields = parseFields(fieldsText) } catch (error) { setMessage(broadbandErrorDialog(error)); return }
                   if (flowType === 'install') {
                     const validation = validateInstallForm(installForm)
                     if (validation) { setMessage({ type: 'error', title: '装机信息不完整', message: validation }); return }

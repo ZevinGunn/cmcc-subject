@@ -92,6 +92,12 @@ export class OfficialBridge {
   this.savedSession={storage,sessionStorage};return this.savedSession;
  }
  async close(){const browser=this.browser;this.page=null;this.context=null;this.browser=null;this.protocol.clear();if(browser)await browser.close().catch(()=>{});}
+ async navigateToAct(){
+  await this.open();
+  if(new URL(this.page.url()).origin!==ORIGIN)throw new AppError('OFFICIAL_ORIGIN_CHANGED','官方窗口已离开山西移动站点，请退出并重新登录',409);
+  if(!this.page.url().includes('/h/act/index.html'))await this.page.goto(ACT,{waitUntil:'domcontentloaded',timeout:15000});
+  if(!await this.page.evaluate(()=>typeof window.YWKJ?.getHeader==='function'))await this.page.addScriptTag({path:SDK});
+ }
  async request(endpoint,body,headers){
   await this.open();
   this.lastRequest={path:endpoint,phase:'sending',at:new Date().toISOString()};
@@ -110,7 +116,9 @@ export class OfficialBridge {
  async call(method,payload={},proof=null,config){return this.protocol.call(method,payload,proof,config);}
  async authenticate(){return this.call('checkLoginNew',{pubInfo:{busiType:'SSO_LOGIN'},busiInfo:{}});}
  async sendLoginSms(phone){return this.call('sendSmsCode',{pubInfo:{busiType:'SSO_LOGIN',phoneNo:phone},busiInfo:{}});}
- async login(phone,code){return this.call('wapLogin',{pubInfo:{busiType:'SSO_LOGIN',loginSourceCode:'BROWSER',loginType:'sms',phoneNo:phone,smsCode:code},busiInfo:{}});}
+ async login(phone,code){const result=await this.call('wapLogin',{pubInfo:{busiType:'SSO_LOGIN',loginSourceCode:'BROWSER',loginType:'sms',phoneNo:phone,smsCode:code},busiInfo:{}});if(String(result?.retCode)==='0000'||String(result?.retCode)==='0')await this.navigateToAct();return result;}
+ async requestSimAuth(phone){return this.call('simAuthReq',{pubInfo:{busiType:'SSO_LOGIN',phoneNo:phone},busiInfo:{}});}
+ async pollSimAuth(phone,taskId){const result=await this.call('wapLogin',{pubInfo:{busiType:'SSO_LOGIN',loginSourceCode:'BROWSER',loginType:'sim',phoneNo:phone,taskId},busiInfo:{}});if(String(result?.retCode)==='0000'||String(result?.retCode)==='0')await this.navigateToAct();return result;}
  async business(){return this.call('qryUserOrderInfo');}
  async status(){
   if(!this.page||this.page.isClosed())return {open:false,stage:'closed'};

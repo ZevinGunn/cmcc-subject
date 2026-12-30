@@ -1,14 +1,16 @@
+import type { TracedApiResponse as ApiResp } from '../../shared/apiResponse.js'
 import crypto from 'node:crypto'
 import { Router, type Request, type Response } from 'express'
+import { fail } from './routeError.js'
+import { findLinkedAccount, activityAccess, type AccountAccess } from './accountAccess.js'
 import {
   getAccountById,
-  listAccountSummaries,
   setAccountAigouSession,
   type AccountRecord,
 } from '../services/accountsStore.js'
+import { observeLuckyOperation, type LuckyOperationResult } from '../services/activityLogs.js'
 import { prepareAccountAigouSession } from '../services/accountAigouSession.js'
 import { isAdminRequest } from '../services/serviceLoginGuard.js'
-import { findCurrentUser, listUserAccountSummaries } from '../services/userAuthStore.js'
 import {
   applyLuckyBenefitOverrides,
   listLuckyBenefitOverrides,
@@ -25,18 +27,8 @@ import {
 
 const router = Router()
 
-type ApiResp<T> =
-  | { ok: true; data: T; requestId: string }
-  | { ok: false; message: string; errorCode: string; requestId: string }
-
-type ActivityAccess = { ownerKey: string; isAdmin: boolean; userId?: string }
-
 const orderAttempts = new Map<string, { expiresAt: number; result: LuckyActionResult }>()
 const orderInFlight = new Map<string, Promise<LuckyActionResult>>()
-
-function fail(res: Response, status: number, message: string, requestId: string, errorCode: string): void {
-  res.status(status).json({ ok: false, message, errorCode, requestId })
-}
 
 function handleError(res: Response, error: unknown, requestId: string): void {
   if (error instanceof LuckyThreeDayError) {
@@ -53,40 +45,10 @@ function handleError(res: Response, error: unknown, requestId: string): void {
   )
 }
 
-async function resolveAccess(req: Request, res: Response, requestId: string): Promise<ActivityAccess | null> {
-  if (isAdminRequest(req)) return { ownerKey: 'admin', isAdmin: true }
-  const user = await findCurrentUser(req)
-  if (!user) {
-    fail(res, 401, '请先登录账号中心', requestId, 'UNAUTHENTICATED')
-    return null
-  }
-  if (!user.permissions.benefitActivity) {
-    fail(res, 403, '当前用户未开启权益活动权限', requestId, 'BENEFIT_ACTIVITY_FORBIDDEN')
-    return null
-  }
-  return { ownerKey: `user:${user.id}`, isAdmin: false, userId: user.id }
-}
-
-function maskPhone(value: string): string {
-  return String(value || '').replace(/1\d{10}/g, (phone) => `${phone.slice(0, 3)}****${phone.slice(-4)}`)
-}
-
-function safeAccount(account: { id: string; label?: string; phone?: string; phoneMasked?: string; displayPhone?: string }) {
-  return {
-    id: account.id,
-    label: maskPhone(account.label || account.phoneMasked || account.phone || '未命名账号'),
-    phoneMasked: maskPhone(account.phoneMasked || account.phone || ''),
-    displayPhone: maskPhone(account.displayPhone || account.phoneMasked || account.phone || ''),
-  }
-}
-
-async function resolveAccount(access: ActivityAccess, accountId: string): Promise<AccountRecord> {
+async function resolveAccount(access: AccountAccess, accountId: string): Promise<AccountRecord> {
   if (!accountId) throw new LuckyThreeDayError('请选择活动账号', 'ACCOUNT_REQUIRED', 400)
-  if (!access.isAdmin) {
-    const accounts = await listUserAccountSummaries(String(access.userId))
-    if (!accounts.some((account) => account.id === accountId)) {
-      throw new LuckyThreeDayError('只能使用当前用户关联的账号', 'ACCOUNT_FORBIDDEN', 403)
-    }
+  if (!access.isAdmin && !(await findLinkedAccount(String(access.userId), accountId))) {
+    throw new LuckyThreeDayError('只能使用当前用户关联的账号', 'ACCOUNT_FORBIDDEN', 403)
   }
   const account = await getAccountById(accountId)
   if (!account || account.disabledAt) {
@@ -111,7 +73,15 @@ function productInput(body: Record<string, unknown>): { batchId: number; skuId: 
   }
 }
 
-async function runWithSession<T>(
+function runWithSession<T extends LuckyOperationResult>(
+  account: AccountRecord, requestId: string, action: Parameters<typeof observeLuckyOperation>[0],
+  operation: (client: LuckyThreeDayClient, submit: () => void) => Promise<T>,
+) {
+  return observeLuckyOperation(action, account.id, requestId, submit =>
+    useSession(account, client => operation(client, submit)))
+}
+
+async function useSession<T>(
   account: AccountRecord,
   operation: (client: LuckyThreeDayClient) => Promise<T>,
 ): Promise<{ value: T; reused: boolean }> {
@@ -210,27 +180,15 @@ router.put('/settings/:batchId/:skuId', async (req: Request, res: Response<ApiRe
   }
 })
 
-router.get('/accounts', async (req: Request, res: Response<ApiResp<unknown>>) => {
-  const requestId = crypto.randomUUID()
-  try {
-    const access = await resolveAccess(req, res, requestId)
-    if (!access) return
-    const accounts = access.isAdmin
-      ? await listAccountSummaries({ includeDisabled: false })
-      : await listUserAccountSummaries(String(access.userId))
-    res.json({ ok: true, data: { accounts: accounts.map(safeAccount) }, requestId })
-  } catch (error) {
-    handleError(res, error, requestId)
-  }
-})
+router.get('/accounts', activityAccess.accountList(handleError))
 
 router.post('/:accountId/status', async (req: Request, res: Response<ApiResp<unknown>>) => {
   const requestId = crypto.randomUUID()
   try {
-    const access = await resolveAccess(req, res, requestId)
+    const access = await activityAccess.resolve(req, res, requestId)
     if (!access) return
     const account = await resolveAccount(access, String(req.params.accountId || '').trim())
-    const result = await runWithSession(account, async (client) => {
+    const result = await runWithSession(account, requestId, 'status', async (client) => {
       const [sign, rawActivity] = await Promise.all([client.signStatus(), client.activity()])
       const activity = applyLuckyBenefitOverrides(
         rawActivity,
@@ -247,13 +205,13 @@ router.post('/:accountId/status', async (req: Request, res: Response<ApiResp<unk
 router.post('/:accountId/sign', async (req: Request, res: Response<ApiResp<unknown>>) => {
   const requestId = crypto.randomUUID()
   try {
-    const access = await resolveAccess(req, res, requestId)
+    const access = await activityAccess.resolve(req, res, requestId)
     if (!access) return
     if (String(req.body?.confirmationText || '').trim() !== '确认签到') {
       throw new LuckyThreeDayError('请确认后再执行今日签到', 'SIGN_CONFIRMATION_REQUIRED', 400)
     }
     const account = await resolveAccount(access, String(req.params.accountId || '').trim())
-    const result = await runWithSession(account, async (client) => {
+    const result = await runWithSession(account, requestId, 'sign', async (client, submit) => {
       const current = await client.signStatus()
       if (current.signToday) throw new LuckyThreeDayError('今日已签到', 'ALREADY_SIGNED', 409)
       if (current.limitCount) throw new LuckyThreeDayError('当前账号已达到活动限制', 'SIGN_LIMIT_REACHED', 409)
@@ -261,6 +219,7 @@ router.post('/:accountId/sign', async (req: Request, res: Response<ApiResp<unkno
       if (reward && !reward.hasRemainCount) {
         throw new LuckyThreeDayError('本次签到奖励已领完', 'SIGN_REWARD_SOLD_OUT', 409)
       }
+      submit()
       const action = await client.sign()
       if (!action.success) {
         throw new LuckyThreeDayError(action.message || '签到失败', `UPSTREAM_${action.resultCode || 'SIGN_FAILED'}`, 424)
@@ -276,10 +235,10 @@ router.post('/:accountId/sign', async (req: Request, res: Response<ApiResp<unkno
 router.post('/:accountId/qualification', async (req: Request, res: Response<ApiResp<unknown>>) => {
   const requestId = crypto.randomUUID()
   try {
-    const access = await resolveAccess(req, res, requestId)
+    const access = await activityAccess.resolve(req, res, requestId)
     if (!access) return
     const account = await resolveAccount(access, String(req.params.accountId || '').trim())
-    const result = await runWithSession(account, async (client) => {
+    const result = await runWithSession(account, requestId, 'qualification', async (client) => {
       const product = await freshProduct(client, req.body || {})
       assertProductActionable(product)
       return { product, qualification: await client.qualification(product) }
@@ -293,10 +252,10 @@ router.post('/:accountId/qualification', async (req: Request, res: Response<ApiR
 router.post('/:accountId/order-sms', async (req: Request, res: Response<ApiResp<unknown>>) => {
   const requestId = crypto.randomUUID()
   try {
-    const access = await resolveAccess(req, res, requestId)
+    const access = await activityAccess.resolve(req, res, requestId)
     if (!access) return
     const account = await resolveAccount(access, String(req.params.accountId || '').trim())
-    const result = await runWithSession(account, async (client) => {
+    const result = await runWithSession(account, requestId, 'sms', async (client, submit) => {
       const product = await freshProduct(client, req.body || {})
       assertProductActionable(product)
       const qualification = await client.qualification(product)
@@ -313,6 +272,7 @@ router.post('/:accountId/order-sms', async (req: Request, res: Response<ApiResp<
           cooldownSeconds: 0,
         }
       }
+      submit()
       const sms = await client.sendOrderSms(product)
       return { product, qualification, sms, cooldownSeconds: sms.success ? 60 : 0 }
     })
@@ -331,7 +291,7 @@ router.post('/:accountId/order-sms', async (req: Request, res: Response<ApiResp<
 router.post('/:accountId/confirm', async (req: Request, res: Response<ApiResp<unknown>>) => {
   const requestId = crypto.randomUUID()
   try {
-    const access = await resolveAccess(req, res, requestId)
+    const access = await activityAccess.resolve(req, res, requestId)
     if (!access) return
     const smsCode = String(req.body?.smsCode || '').trim()
     if (!/^\d{4,8}$/.test(smsCode)) {
@@ -362,13 +322,14 @@ router.post('/:accountId/confirm', async (req: Request, res: Response<ApiResp<un
     }
     let pending = orderInFlight.get(attemptKey)
     if (!pending) {
-      pending = runWithSession(account, async (client) => {
+      pending = runWithSession(account, requestId, 'confirm', async (client, submit) => {
         const product = await freshProduct(client, req.body || {})
         assertProductActionable(product)
         const qualification = await client.qualification(product)
         if (!qualification.eligible) {
           throw new LuckyThreeDayError(qualification.message, 'QUALIFICATION_REJECTED', 409)
         }
+        submit()
         return client.confirmOrder(product, smsCode)
       }).then((value) => value.value)
       orderInFlight.set(attemptKey, pending)

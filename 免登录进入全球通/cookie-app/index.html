@@ -7,8 +7,17 @@
     <meta name="theme-color" content="#0085ce" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>中国移动用户管理</title>
+    <link rel="stylesheet" href="/src/opening.css" />
     <script>
       (() => {
+        // 在主程序下载前沿用管理员的主题偏好，避免深色模式闪白。
+        const path = location.pathname.replace(/^\/app\/cmcc-user(?=\/|$)/, '') || '/'
+        if (path === '/' || /^\/v2(?:\/|$)/.test(path)) {
+          let color = 'system'
+          try { color = localStorage.getItem('panel-color') || color } catch {}
+          const dark = color === 'dark' || (color !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+          document.documentElement.dataset.openingColor = dark ? 'dark' : 'light'
+        }
         const isStarbucks = /(?:^|\/)starbucks\/?$/.test(location.pathname)
         if (!isStarbucks) return
         document.documentElement.dataset.brand = 'starbucks'
@@ -31,7 +40,12 @@
     </script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="opening-view opening-screen" data-startup role="status" aria-label="正在载入移动能力面板">
+        <div class="opening-mark" aria-hidden="true">移动能力面板</div>
+        <span class="opening-detail">正在载入应用</span>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

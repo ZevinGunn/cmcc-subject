@@ -1,23 +1,10 @@
 import { Router } from 'express'
-import { getSession, publicSession, saveSessions } from '../services/sessionStore.js'
+import { requireSession } from './portalSession.js'
+import { publicSession, saveSessions } from '../services/sessionStore.js'
 import { getOnlineUserInfo, initPortalKey, queryPackage, unsubscribePackage } from '../services/portalClient.js'
 import { fail, ok } from '../utils/response.js'
 
 const router = Router()
-
-function requireSession(req, res) {
-  const sessionId = req.body?.sessionId || req.query?.sessionId
-  const session = getSession(sessionId)
-  if (!session) {
-    fail(res, 200, '登录会话不存在或已过期，请重新登录', 'SESSION_NOT_FOUND')
-    return null
-  }
-  if (!session.accessToken) {
-    fail(res, 200, '当前会话未完成门户登录，请重新登录', 'NOT_LOGGED_IN')
-    return null
-  }
-  return session
-}
 
 router.post('/init', async (req, res, next) => {
   try {

@@ -1,3 +1,4 @@
+import { asRecord, text, tryParseJson, type JsonRecord } from './aigouResponse.js'
 import { httpsRequestText } from './cmccHttp.js'
 import { mergeCookieWithSetCookie } from './cookieUtils.js'
 import type { AigouSessionRecord } from './accountsStore.js'
@@ -31,26 +32,6 @@ export type AigouExchangeResult = AigouSsoLinkResult & {
   session?: AigouSessionRecord
   baseCookie?: string
   baseCookieUpdated?: boolean
-}
-
-type JsonRecord = Record<string, unknown>
-
-function asRecord(value: unknown): JsonRecord | undefined {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? value as JsonRecord
-    : undefined
-}
-
-function text(value: unknown): string {
-  return value === undefined || value === null ? '' : String(value).trim()
-}
-
-function parseJson(textValue: string): JsonRecord | undefined {
-  try {
-    return asRecord(JSON.parse(textValue) as unknown)
-  } catch {
-    return undefined
-  }
 }
 
 function safeAigouLoginUrl(raw: string | undefined): string | undefined {
@@ -148,7 +129,7 @@ export async function validateAigouSession(session: AigouSessionRecord): Promise
     },
     timeoutMs: 15000,
   })
-  const payload = parseJson(response.bodyText)
+  const payload = tryParseJson(response.bodyText)
   const merged = mergeCookieWithSetCookie({
     cookie: session.cookie,
     setCookie: response.headers['set-cookie'],
@@ -218,7 +199,7 @@ export async function exchange10086CookieToAigou(cookie: string): Promise<AigouE
   })
   aigouCookie = loginMerged.cookie
   steps.push({ name: 'AIGOU_USER_LOGIN', status: loginResponse.statusCode, cookieUpdated: loginMerged.changed })
-  const payload = parseJson(loginResponse.bodyText)
+  const payload = tryParseJson(loginResponse.bodyText)
   const data = asRecord(payload?.data)
   const token = text(data?.token)
   const refreshToken = text(data?.refreshToken)

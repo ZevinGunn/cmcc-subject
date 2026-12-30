@@ -1,3 +1,4 @@
+import { homeFailure } from './homeCheck.js'
 import { aesDecrypt, aesEncrypt } from './cmccCrypto.js'
 import { httpsRequestText } from './cmccHttp.js'
 import { fetchLoginParams } from './cmccLoginParams.js'
@@ -192,6 +193,7 @@ export type LoginResult = {
 
 export type ActivateResult = {
   ok: boolean
+  errorCode?: string
   status?: string | number
   message?: string
   encrypted?: string
@@ -202,6 +204,7 @@ export type ActivateResult = {
 
 export type RefreshResult = {
   ok: boolean
+  errorCode?: string
   status?: string | number
   message?: string
   cookie?: string
@@ -389,26 +392,11 @@ export async function cmccRefreshCookieByHome(
   newHomeUrl?: string,
 ): Promise<RefreshResult> {
   const ctx = await fetchNewHomeContext(cookie, requestHeaders, newHomeUrl)
-  if (ctx.statusCode >= 400) {
-    return {
-      ok: false,
-      status: ctx.statusCode,
-      message: `newHome 请求失败: HTTP ${ctx.statusCode}`,
-      cookie: ctx.cookie,
-      cookieUpdated: ctx.cookieUpdated,
-    }
-  }
-  // 登录失效时首页会 302 到登录页，登录页也可能 200 并下发清理 Cookie。
-  // HTTP 成功或 Cookie 发生变化均不能证明登录成功；后续查询需要首页用户上下文中的 csrf。
   const ok = ctx.statusCode === 200 && Boolean(ctx.csrf?.trim())
-  const message = ok
-    ? undefined
-    : `10086 CK 未通过登录校验（首页 HTTP ${ctx.statusCode}，未取得用户登录上下文），请重新使用 10086 验证码或扫码登录，或导入 wx.10086.cn 的完整 CK`
-
   return {
     ok,
     status: ctx.statusCode,
-    message,
+    ...(!ok ? homeFailure(ctx.statusCode) : {}),
     cookie: ctx.cookie,
     cookieUpdated: ctx.cookieUpdated,
   }
@@ -420,25 +408,12 @@ export async function cmccActivateFareBalance(
   newHomeUrl?: string,
 ): Promise<ActivateResult> {
   const ctx = await fetchNewHomeContext(cookie, requestHeaders, newHomeUrl)
-  if (ctx.statusCode >= 400) {
-    return {
-      ok: false,
-      status: ctx.statusCode,
-      message: `newHome 请求失败: HTTP ${ctx.statusCode}`,
-      cookie: ctx.cookie,
-      cookieUpdated: ctx.cookieUpdated,
-    }
-  }
   const csrf = ctx.csrf ?? ''
-  if (!csrf) {
-    return {
-      ok: false,
-      status: ctx.statusCode,
-      message: 'newHome 未返回 csrf-token，Cookie 可能已失效或请求头不匹配',
-      cookie: ctx.cookie,
-      cookieUpdated: ctx.cookieUpdated,
-    }
+  if (ctx.statusCode !== 200 || !csrf.trim()) {
+    return { ok: false, status: ctx.statusCode, ...homeFailure(ctx.statusCode),
+      cookie: ctx.cookie, cookieUpdated: ctx.cookieUpdated }
   }
+
   const requestTraceId = buildRequestTraceId()
   const body = JSON.stringify({ operation: 'getCustomerKeyMessage' })
   const baseHeaders = {

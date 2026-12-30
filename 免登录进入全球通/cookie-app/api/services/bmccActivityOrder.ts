@@ -25,6 +25,7 @@ export type BmccActivityConfig = {
   pitemShowName?: string
   pitemSendUrl?: string
   mtOtherParams?: string
+  trafficParameterSource?: 'manual'
   prodValue?: string
   isQd2018?: boolean
   activityUrl?: string
@@ -39,6 +40,14 @@ export const BMCC_ACTIVITY_PRESETS: ReadonlyArray<BmccActivityConfig> = [
     packageCode: 'QQTJSFF',
     productShowCode: 'G_QQTJSFF_0_0',
     pitemShowCode: 'KT',
+  },
+  {
+    activityName: 'enjoyTrafficDoubling',
+    displayName: '欢畅流量翻番活动',
+    packageId: '55412',
+    packageCode: 'HCLLFF26',
+    pitemShowCode: 'KT',
+    activityUrl: 'https://service.bj.10086.cn/nwt/portal/enjoyTrafficDoubling',
   },
   {
     activityName: 'bounsPoints_XY',
@@ -91,6 +100,8 @@ export type BmccActivityInfo = {
   alreadyOrdered?: boolean
   canAttempt: boolean
   message: string
+  readinessMessage?: string
+  response?: BmccJsonValue
   details: BmccJsonObject
 }
 
@@ -135,6 +146,10 @@ type BmccActivityOrderSession = {
     productItemName?: string
     productItemDesc?: string
     busiTime?: string
+    message?: string
+    response?: BmccJsonValue
+    sendMessage?: string
+    sendResponse?: BmccJsonValue
   }
   activity?: BmccActivityInfo
   lastResult?: BmccActivityOrderResult
@@ -167,7 +182,7 @@ export type BmccActivityOrderSessionView = {
 
 type RemoteResponse<T> =
   | { ok: true; data: T }
-  | { ok: false; message?: string; errorCode?: string }
+  | { ok: false; message?: string; errorCode?: string; raw?: unknown }
 
 export type AuthenticatedBmccActivityOrderContext = {
   accountId: string
@@ -176,17 +191,19 @@ export type AuthenticatedBmccActivityOrderContext = {
   remoteSessionId: string
 }
 
-export type BmccPremiumBroadbandAction = 'initialize' | 'check' | 'submit'
+export type BmccPremiumBroadbandAction = 'initialize' | 'check' | 'submit' | 'sms/index' | 'sms/send' | 'sms/check'
 
 export class BmccActivityOrderError extends Error {
   readonly code: string
   readonly status: number
+  readonly response?: BmccJsonValue
 
-  constructor(message: string, code = 'BMCC_UPSTREAM_ERROR', status = 424) {
+  constructor(message: string, code = 'BMCC_UPSTREAM_ERROR', status = 424, response?: unknown) {
     super(message)
     this.name = 'BmccActivityOrderError'
     this.code = code
     this.status = status
+    this.response = safeJsonValue(response)
   }
 }
 
@@ -263,12 +280,15 @@ export function resolveBmccActivityConfig(input: Record<string, unknown> = {}): 
   const isQd2018 = typeof input.isQd2018 === 'boolean'
     ? input.isQd2018
     : typeof preset?.isQd2018 === 'boolean' ? preset.isQd2018 : undefined
-  if (!proType && !productShowCode) {
+  if (!proType && !productShowCode && packageCode !== 'HCLLFF26') {
     throw new BmccActivityOrderError(
       'proType 或 productShowCode 至少填写一项',
       'INVALID_ACTIVITY_CONFIG',
       400,
     )
+  }
+  if (packageCode === 'HCLLFF26' && (packageId !== '55412' || pitemShowCode !== 'KT')) {
+    throw new BmccActivityOrderError('欢畅流量翻番的活动策划ID固定为55412，动作编码固定为KT', 'INVALID_ACTIVITY_CONFIG', 400)
   }
   return {
     activityName,
@@ -284,6 +304,7 @@ export function resolveBmccActivityConfig(input: Record<string, unknown> = {}): 
     ...(optionalFields.pitemShowName ? { pitemShowName: optionalFields.pitemShowName } : {}),
     ...(optionalFields.pitemSendUrl ? { pitemSendUrl: optionalFields.pitemSendUrl } : {}),
     ...(mtOtherParams ? { mtOtherParams } : {}),
+    ...(packageCode === 'HCLLFF26' && input.trafficParameterSource === 'manual' ? { trafficParameterSource: 'manual' as const } : {}),
     ...(optionalFields.prodValue ? { prodValue: optionalFields.prodValue } : {}),
     ...(isQd2018 === undefined ? {} : { isQd2018 }),
     ...(optionalFields.activityUrl ? { activityUrl: optionalFields.activityUrl } : {}),
@@ -364,7 +385,10 @@ function bmccBaseUrl(): URL {
 
 async function bmccRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+  // Browser bootstrap and sequential business callbacks can exceed one HTTP request's budget.
+  const waitMs = path.startsWith('custom-orders/') ? 180_000
+    : ['auth/login', 'auth/session/validate'].includes(path) ? 150_000 : REQUEST_TIMEOUT_MS
+  const timeout = setTimeout(() => controller.abort(), waitMs)
   try {
     const response = await fetch(new URL(path.replace(/^\/+/, ''), bmccBaseUrl()), {
       ...init,
@@ -387,6 +411,7 @@ async function bmccRequest<T>(path: string, init: RequestInit = {}): Promise<T> 
         payload.message || 'BMCC 业务请求失败',
         payload.errorCode || 'BMCC_UPSTREAM_ERROR',
         response.status >= 400 ? response.status : 424,
+        payload.raw,
       )
     }
     return payload.data
@@ -403,12 +428,12 @@ async function bmccRequest<T>(path: string, init: RequestInit = {}): Promise<T> 
   }
 }
 
-const blockedDetailKey = /(?:mobile|phone|token|cookie|identity|idcard|cert|artifact|key)/i
+const blockedDetailKey = /(?:mobile|phone|token|cookie|identity|idcard|cert|artifact|key|authorization|secret|password|captcha|xebtxibt)/i
 
 function safeJsonValue(value: unknown, depth = 0): BmccJsonValue | undefined {
   if (depth > 6) return undefined
   if (value === null) return null
-  if (typeof value === 'string') return value.slice(0, 5000)
+  if (typeof value === 'string') return value.replace(/([?&]XEbtxIBt=)[^&\s"'<>]*/gi, '$1[REDACTED]').slice(0, 5000)
   if (typeof value === 'number') return Number.isFinite(value) ? value : String(value)
   if (typeof value === 'boolean') return value
   if (Array.isArray(value)) {
@@ -445,8 +470,10 @@ export function sanitizeBmccActivityInfo(value: unknown): BmccActivityInfo {
     resultCode,
     eligible: typeof initialization.eligible === 'boolean' ? initialization.eligible : undefined,
     alreadyOrdered: typeof initialization.alreadyOrdered === 'boolean' ? initialization.alreadyOrdered : undefined,
-    canAttempt: resultCode !== '99',
+    canAttempt: typeof initialization.canAttempt === 'boolean' ? initialization.canAttempt : resultCode !== '99',
     message: text(initialization.message, 500) || '活动信息已返回',
+    ...(initialization.readinessMessage ? { readinessMessage: text(initialization.readinessMessage) } : {}),
+    ...(initialization.response !== undefined ? { response: safeJsonValue(initialization.response) } : {}),
     details,
   }
 }
@@ -513,10 +540,10 @@ function resultFromRemote(value: unknown): BmccActivityOrderResult {
     ? order.result as Record<string, unknown>
     : order
   return {
-    success: order.status === 'accepted' || order.accepted === true,
-    uncertain: false,
-    code: text(order.resType || result.resType || order.status || 'accepted', 80),
-    message: text(order.message, 500) || '业务订购请求已受理，最终结果以北京移动返回和实际生效情况为准。',
+    success: order.success === true,
+    uncertain: order.uncertain === true,
+    code: text(order.code ?? result.resultCode ?? result.code ?? order.resType ?? result.resType ?? order.status, 80),
+    message: text(order.message, 500),
     completedAt: new Date().toISOString(),
     details: jsonDetails(order),
   }
@@ -531,6 +558,18 @@ function uncertainResult(message: string): BmccActivityOrderResult {
     completedAt: new Date().toISOString(),
     details: { code: 'RESULT_UNCERTAIN', message },
   }
+}
+
+function rejectedResult(error: BmccActivityOrderError): BmccActivityOrderResult {
+  const response = error.response && typeof error.response === 'object' && !Array.isArray(error.response)
+    ? error.response : {}
+  return resultFromRemote({
+    success: false,
+    uncertain: response.responseReceived === false,
+    code: response.code || error.code,
+    message: error.message,
+    response: error.response,
+  })
 }
 
 function requireStage(session: BmccActivityOrderSession, stages: BmccActivityOrderStage[], action: string): void {
@@ -762,18 +801,28 @@ export async function loadBmccActivityInfo(
 ): Promise<BmccActivityOrderSessionView> {
   const session = getSession(id)
   requireStage(session, ['logged_in', 'activity_ready'], '查询活动')
+  if (session.orderInFlight) throw new BmccActivityOrderError('订购正在提交，请勿修改活动', 'ORDER_IN_PROGRESS', 409)
   const config = resolveBmccActivityConfig(configInput as unknown as Record<string, unknown>)
-  session.config = config
-  session.configFingerprint = configFingerprint(config)
-  if (config.proType) {
+  if (config.proType || config.packageCode === 'HCLLFF26') {
     const data = await bmccRequest<{ initialization: unknown }>('custom-orders/initialize', {
       method: 'POST',
       body: JSON.stringify({
         sessionId: session.remoteSessionId,
-        config: { proType: config.proType },
+        config: { proType: config.proType, packageCode: config.packageCode },
       }),
     })
-    session.activity = sanitizeBmccActivityInfo(data.initialization)
+    let activity = sanitizeBmccActivityInfo(data.initialization)
+    if (config.packageCode === 'HCLLFF26') {
+      if (config.trafficParameterSource === 'manual') {
+        activity = manualTrafficActivity(activity, config)
+      } else {
+        const info = activity.details
+        config.productShowCode = text(info.productCode, 128)
+        const planFee = text(info.plan_fee, 40)
+        config.mtOtherParams = activity.canAttempt ? `1-${planFee}` : ''
+      }
+    }
+    session.activity = activity
   } else {
     session.activity = fixedBmccActivityInfo(config)
     if (config.packageCode === '4GFXTC' && config.productShowCode === 'fxtcsb') {
@@ -805,12 +854,23 @@ export async function loadBmccActivityInfo(
       }
     }
   }
+  session.config = config
+  session.configFingerprint = configFingerprint(config)
   session.stage = 'activity_ready'
   touch(session)
   return sessionView(session)
 }
 
 function remoteOrderConfig(config: BmccActivityConfig): Record<string, unknown> {
+  if (config.packageCode === 'HCLLFF26') {
+    return {
+      activityName: config.displayName,
+      packageId: config.packageId, packageCode: config.packageCode,
+      productShowCode: config.productShowCode || '', pitemShowCode: config.pitemShowCode,
+      mtOtherParams: config.mtOtherParams || '',
+      ...(config.trafficParameterSource === 'manual' ? { trafficParameterSource: 'manual' } : {}),
+    }
+  }
   return {
     activityName: `${config.displayName} (${config.activityName})`,
     ...(config.proType ? { proType: config.proType } : {}),
@@ -829,34 +889,55 @@ function remoteOrderConfig(config: BmccActivityConfig): Record<string, unknown> 
   }
 }
 
+function manualTrafficActivity(activity: BmccActivityInfo, config: BmccActivityConfig): BmccActivityInfo {
+  const fee = config.mtOtherParams?.startsWith('1-') ? config.mtOtherParams.slice(2) : ''
+  if (!config.productShowCode || fee.length > 40 || !/^\d+(?:\.\d{1,2})?$/.test(fee)) {
+    throw new BmccActivityOrderError('请选择或填写 productCode，并填写有效的 plan_fee（非负金额，最多两位小数）', 'TRAFFIC_PARAMETERS_REQUIRED', 400)
+  }
+  // Keep the operator's eligibility, message and original response separate from user input.
+  return { ...activity, canAttempt: true, readinessMessage: '' }
+}
+
 export async function updateBmccActivityOrderRequest(
   id: string,
   configInput: BmccActivityConfig,
 ): Promise<BmccActivityOrderSessionView> {
   const session = getSession(id)
   requireStage(session, ['activity_ready', 'order_sms_required'], '修改订购参数')
+  if (session.orderInFlight) throw new BmccActivityOrderError('订购正在提交，请勿修改参数', 'ORDER_IN_PROGRESS', 409)
   const config = resolveBmccActivityConfig(configInput as unknown as Record<string, unknown>)
-  if (session.pendingRemoteOrderId) {
-    await bmccRequest(`custom-orders/${encodeURIComponent(session.pendingRemoteOrderId)}`, {
-      method: 'DELETE',
-      body: JSON.stringify({ sessionId: session.remoteSessionId }),
-    })
+  const manualActivity = config.packageCode === 'HCLLFF26' && config.trafficParameterSource === 'manual'
+    && session.config?.packageCode === 'HCLLFF26' && session.activity
+    ? manualTrafficActivity(session.activity, config) : undefined
+  session.orderInFlight = true
+  try {
+    if (session.pendingRemoteOrderId) {
+      await bmccRequest(`custom-orders/${encodeURIComponent(session.pendingRemoteOrderId)}`, {
+        method: 'DELETE',
+        body: JSON.stringify({ sessionId: session.remoteSessionId }),
+      })
+    }
+    session.config = config
+    session.configFingerprint = configFingerprint(config)
+    session.pendingRemoteOrderId = undefined
+    session.orderSms = undefined
+    session.orderSmsSentAt = undefined
+    session.lastResult = undefined
+    if (manualActivity) {
+      session.activity = manualActivity
+      session.stage = 'activity_ready'
+    } else if (config.proType || config.packageCode === 'HCLLFF26') {
+      session.activity = undefined
+      session.stage = 'logged_in'
+    } else {
+      session.activity = fixedBmccActivityInfo(config)
+      session.stage = 'activity_ready'
+    }
+    touch(session)
+    return sessionView(session)
+  } finally {
+    session.orderInFlight = false
   }
-  session.config = config
-  session.configFingerprint = configFingerprint(config)
-  session.pendingRemoteOrderId = undefined
-  session.orderSms = undefined
-  session.orderSmsSentAt = undefined
-  session.lastResult = undefined
-  if (config.proType) {
-    session.activity = undefined
-    session.stage = 'logged_in'
-  } else {
-    session.activity = fixedBmccActivityInfo(config)
-    session.stage = 'activity_ready'
-  }
-  touch(session)
-  return sessionView(session)
 }
 
 export async function submitBmccActivityOrder(args: {
@@ -868,6 +949,9 @@ export async function submitBmccActivityOrder(args: {
   requireStage(session, ['activity_ready'], '提交订购')
   if (!session.config || !session.configFingerprint || !session.activity) {
     throw new BmccActivityOrderError('请先选择活动配置并查询活动信息', 'ACTIVITY_NOT_READY', 409)
+  }
+  if (session.config.packageCode === 'HCLLFF26' && !session.activity.canAttempt) {
+    throw new BmccActivityOrderError(session.activity.readinessMessage || '请补齐手动参数或重新查询活动', 'TRAFFIC_PARAMETERS_REQUIRED', 409)
   }
   if (!args.acceptedProtocol || args.confirmationText !== '确认订购') {
     throw new BmccActivityOrderError('请核对活动参数、勾选确认并输入“确认订购”', 'CONFIRMATION_REQUIRED', 400)
@@ -895,6 +979,8 @@ export async function submitBmccActivityOrder(args: {
         productItemName: text(sms.productItemName, 300) || session.config.displayName,
         productItemDesc: text(sms.productItemDesc, 3000) || undefined,
         busiTime: text(sms.busiTime, 300) || undefined,
+        message: text(order.message, 500),
+        response: safeJsonValue(order.response),
       }
       session.stage = 'order_sms_required'
     } else {
@@ -910,6 +996,12 @@ export async function submitBmccActivityOrder(args: {
       touch(session)
       return sessionView(session)
     }
+    if (error instanceof BmccActivityOrderError && error.response !== undefined) {
+      session.lastResult = rejectedResult(error)
+      session.stage = 'finished'
+      touch(session)
+      return sessionView(session)
+    }
     throw error
   } finally {
     session.orderInFlight = false
@@ -919,16 +1011,26 @@ export async function submitBmccActivityOrder(args: {
 export async function sendBmccActivityOrderSms(id: string): Promise<BmccActivityOrderSessionView> {
   const session = getSession(id)
   requireStage(session, ['order_sms_required'], '发送订购验证码')
+  if (session.orderInFlight) throw new BmccActivityOrderError('订购操作正在处理，请勿重复发送或修改参数', 'ORDER_IN_PROGRESS', 409)
   const remaining = remainingSeconds(session.orderSmsSentAt)
   if (remaining > 0) throw new BmccActivityOrderError(`请 ${remaining} 秒后再发送`, 'SMS_COOLDOWN', 429)
   if (!session.pendingRemoteOrderId) throw new BmccActivityOrderError('订购短信上下文已失效', 'ORDER_SMS_CONTEXT_INVALID', 409)
-  await bmccRequest(`custom-orders/${encodeURIComponent(session.pendingRemoteOrderId)}/sms/send`, {
-    method: 'POST',
-    body: JSON.stringify({ sessionId: session.remoteSessionId }),
-  })
-  session.orderSmsSentAt = Date.now()
-  touch(session)
-  return sessionView(session)
+  session.orderInFlight = true
+  try {
+    const data = await bmccRequest<{ sms: { message?: string; response?: unknown } }>(`custom-orders/${encodeURIComponent(session.pendingRemoteOrderId)}/sms/send`, {
+      method: 'POST',
+      body: JSON.stringify({ sessionId: session.remoteSessionId }),
+    })
+    if (session.orderSms) {
+      session.orderSms.sendMessage = text(data.sms?.message, 500)
+      session.orderSms.sendResponse = safeJsonValue(data.sms?.response)
+    }
+    session.orderSmsSentAt = Date.now()
+    touch(session)
+    return sessionView(session)
+  } finally {
+    session.orderInFlight = false
+  }
 }
 
 function normalizeBmccOrderSmsCode(value: unknown, packageCode: string): string {
@@ -972,6 +1074,13 @@ export async function confirmBmccActivityOrder(id: string, code: string): Promis
       touch(session)
       return sessionView(session)
     }
+    if (error instanceof BmccActivityOrderError && error.response !== undefined && !['CUSTOM_ORDER_SMS_MISMATCH', 'CUSTOM_ORDER_SMS_CHECK_FAILED'].includes(error.code)) {
+      session.lastResult = rejectedResult(error)
+      session.stage = 'finished'
+      session.pendingRemoteOrderId = undefined
+      touch(session)
+      return sessionView(session)
+    }
     throw error
   } finally {
     session.orderInFlight = false
@@ -990,4 +1099,5 @@ export const __test__ = {
   remoteOrderConfig,
   resolveBmccActivityConfig,
   sanitizeBmccActivityInfo,
+  resultFromRemote,
 }

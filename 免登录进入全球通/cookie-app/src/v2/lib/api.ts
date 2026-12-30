@@ -62,17 +62,31 @@ function isApiResponse<T>(value: unknown): value is ApiResponse<T> {
   return typeof (value as { ok?: unknown }).ok === 'boolean'
 }
 
+function unexpectedResponse(response: Response, payload: unknown, message: string): ApiClientError {
+  if (response.status === 530 && typeof payload === 'string' && /(?:error\s*code\s*:\s*|error\s+)1033\b/i.test(payload)) {
+    return new ApiClientError({
+      message: '站点连接通道暂时不可用（Cloudflare 1033），请稍后重试或联系管理员恢复服务',
+      status: response.status,
+      errorCode: 'TUNNEL_UNAVAILABLE',
+    })
+  }
+  if ([502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530].includes(response.status)) {
+    return new ApiClientError({
+      message: `服务暂时不可用（网关 HTTP ${response.status}），请稍后重试；若持续出现请联系管理员`,
+      status: response.status,
+      errorCode: 'GATEWAY_UNAVAILABLE',
+    })
+  }
+  return new ApiClientError({ message, status: response.status })
+}
+
 async function parseResponseBody(response: Response): Promise<unknown> {
   const text = await response.text()
   if (!text) return null
   try {
     return JSON.parse(text) as unknown
   } catch {
-    throw new ApiClientError({
-      message: '服务端返回了无法解析的响应',
-      status: response.status,
-      payload: text,
-    })
+    throw unexpectedResponse(response, text, '服务端返回了无法解析的响应')
   }
 }
 
@@ -100,11 +114,7 @@ export async function requestApiData<T>(
 
   const payload = await parseResponseBody(response)
   if (!isApiResponse<T>(payload)) {
-    throw new ApiClientError({
-      message: '服务端返回了非标准 API 响应',
-      status: response.status,
-      payload,
-    })
+    throw unexpectedResponse(response, payload, '服务端返回了非标准 API 响应')
   }
 
   if (!payload.ok) {

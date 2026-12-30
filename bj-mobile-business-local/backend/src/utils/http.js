@@ -82,7 +82,7 @@ export async function requestWithJar({
     status: res.status,
     durationMs: Date.now() - startedAt,
     headers: {
-      location: res.headers?.location || '',
+      location: res.headers?.location ? sanitizeExternalUrl(res.headers.location) : '',
       contentType: res.headers?.['content-type'] || '',
       setCookieCount: Array.isArray(res.headers?.['set-cookie']) ? res.headers['set-cookie'].length : res.headers?.['set-cookie'] ? 1 : 0,
     },
@@ -95,7 +95,7 @@ function sanitizeExternalHeaders(headers) {
   const output = { ...headers }
   for (const [name, value] of Object.entries(output)) {
     if (/^referer$/i.test(name)) output[name] = sanitizeExternalUrl(value)
-    else if (/(?:authorization|cookie|token|secret|signature|api[-_]?key)/i.test(name)) {
+    else if (/(?:authorization|cookie|token|secret|signature|api[-_]?key|xebtxibt)/i.test(name)) {
       output[name] = value ? `[REDACTED len=${String(value).length}]` : ''
     }
   }
@@ -126,7 +126,7 @@ async function requestWithRetry({ requestId, startedAt, axiosConfig, maxAttempts
   throw lastError
 }
 
-const SENSITIVE_QUERY_NAMES = /(?:token|cookie|authorization|code|sms|captcha|mobile|phone|account|nbc|emp|key|password|ticket|artifact)/i
+const SENSITIVE_QUERY_NAMES = /(?:token|cookie|authorization|code|sms|captcha|mobile|phone|account|nbc|emp|key|password|ticket|artifact|xebtxibt)/i
 
 export function sanitizeExternalUrl(value) {
   try {

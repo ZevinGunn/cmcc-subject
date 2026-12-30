@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import { chromium } from 'playwright'
-import { exercisePhoneInput } from './phone-input-browser-helpers.mjs'
 
 const base = process.env.STARBUCKS_TEST_BASE || 'http://127.0.0.1:4179'
 const output = '/tmp/starbucks-coupons-ui'
@@ -26,7 +25,7 @@ try {
       coupons: [{ ...coupon(1, '8 元饮品券'), expiresAt: Date.now() + 2 * 86400000 }, { ...coupon(8, '15 元饮品券'), expiresAt: null }] },
     { id: 'three', phoneMasked: '138****0003', customerMasked: 'MEM_****0003', updatedAt: new Date().toISOString(), queriedAt: new Date().toISOString(), coupons: [] }]
     const calls = []
-    let failRefresh = false, expire = false, unauthorized = false, failCodesId = ''
+    let failRefresh = false, expire = false, unauthorized = false, failCodesId = '', qrPhase = 'waiting', failQrFinish = 0
     await page.route('**/*', async route => {
       const url = new URL(route.request().url())
       if (url.origin !== base) return route.abort()
@@ -38,11 +37,15 @@ try {
       calls.push({ path: url.pathname, body })
       if (unauthorized) return route.fulfill({ status: 401, json: { ok: false, message: '请先登录站点账号', errorCode: 'SITE_LOGIN_REQUIRED' } })
       let data = { accounts, configured: true, identity: '界面验证' }
-      if (url.pathname.endsWith('/sms')) data = { cooldownSeconds: 60 }
-      if (url.pathname.endsWith('/login')) {
-        assert.match(body.phone, /^1\d{10}$/); assert.match(body.pin, /^\d{4}$/)
+      if (url.pathname.endsWith('/qr/start')) data = { id: 'fixture-qr', status: 'starting', expiresAt: Date.now() + 180000 }
+      if (url.pathname.endsWith('/qr/status')) data = { id: 'fixture-qr', status: qrPhase, image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }
+      if (url.pathname.endsWith('/qr/finish')) {
+        if (failQrFinish-- > 0) return route.fulfill({ status: 502, json: { ok: false, message: '模拟保存响应中断', errorCode: 'UPSTREAM_NETWORK' } })
         data = { ...data, accountId: 'one' }
       }
+      if (url.pathname.endsWith('/qr/cancel')) data = {}
+      if (url.pathname.endsWith('/send')) data = { cooldownSeconds: 60 }
+      if (url.pathname.endsWith('/login')) data = { ...data, accountId: 'one' }
       if (url.pathname.endsWith('/codes')) {
         const current = accounts.find(a => url.pathname.includes(`/${a.id}/`))
         if (current.id === failCodesId) return route.fulfill({ status: 502, json: { ok: false, message: '模拟账号券码读取失败', errorCode: 'UPSTREAM_REJECTED' } })
@@ -251,14 +254,57 @@ try {
     failRefresh = false
     await page.getByRole('button', { name: '添加星巴克账号', exact: true }).click()
     const loginDialog = page.getByRole('dialog', { name: '登录星巴克', exact: true })
-    await exercisePhoneInput(loginDialog.getByLabel('手机号', { exact: true }))
-    await loginDialog.getByRole('button', { name: '发送验证码', exact: true }).click()
-    await closeMessage()
-    const sms = loginDialog.getByRole('button', { name: /s 后重发/ })
-    assert.equal(await sms.isDisabled(), true)
-    await loginDialog.getByLabel('短信验证码', { exact: true }).fill('0000')
-    await loginDialog.getByRole('button', { name: '登录并查询卡券', exact: true }).click()
+    await loginDialog.getByRole('button', { name: '短信验证码', exact: true }).click()
+    await loginDialog.getByLabel('手机号', { exact: true }).waitFor()
+    assert.equal(await loginDialog.getByRole('button', { name: '登录并查询卡券', exact: true }).isDisabled(), true)
+    await page.screenshot({ path: `${output}/${width}-sms-login.png` })
+    await loginDialog.getByLabel('手机号', { exact: true }).fill('13800000000')
+    await loginDialog.getByRole('button', { name: '获取验证码', exact: true }).click()
+    await loginDialog.getByText('验证码已发送，请输入短信中的验证码', { exact: true }).waitFor()
+    assert.equal(await loginDialog.getByRole('button', { name: /秒后重发/ }).isDisabled(), true)
+    const smsCode = loginDialog.getByLabel('短信验证码', { exact: true })
+    const submitLogin = loginDialog.getByRole('button', { name: '登录并查询卡券', exact: true })
+    await smsCode.fill('123')
+    assert.equal(await submitLogin.isDisabled(), true, '不足4位时不能提交')
+    for (const code of ['0000', '000000', '00000000']) {
+      await smsCode.fill(code)
+      assert.equal(await submitLogin.isEnabled(), true, code.length + '位验证码应允许登录')
+      assert.equal(await smsCode.inputValue(), code, '验证码不得截断')
+    }
+    await loginDialog.getByLabel('手机号', { exact: true }).fill('13800000001')
+    assert.equal(await submitLogin.isDisabled(), true, '修改手机号后必须重新发码')
+    assert.equal(await smsCode.inputValue(), '', '修改手机号应清空旧验证码')
+    await loginDialog.getByLabel('手机号', { exact: true }).fill('13800000000')
+    await smsCode.fill('0000')
+    await loginDialog.getByLabel('手机号', { exact: true }).fill('13800000000')
+    assert.equal(await smsCode.inputValue(), '0000', '相同号码不应清空验证码')
+    assert.equal(await submitLogin.isEnabled(), true)
+    await page.screenshot({ path: `${output}/${width}-sms-ready.png` })
+    await submitLogin.click()
+    assert.equal(calls.find(c => c.path.endsWith('/login')).body.code, '0000')
     await loginDialog.waitFor({ state: 'detached' })
+    await page.getByRole('button', { name: '添加星巴克账号', exact: true }).click()
+
+    await loginDialog.getByRole('button', { name: 'App 扫码', exact: true }).click()
+    await loginDialog.getByRole('img', { name: '星巴克官网登录二维码', exact: true }).waitFor()
+    const qrBounds = await loginDialog.boundingBox()
+    assert.ok(qrBounds.x >= 0 && qrBounds.x + qrBounds.width <= width, '扫码弹窗不应横向溢出')
+    await page.screenshot({ path: `${output}/${width}-qr-login.png` })
+    qrPhase = 'expired'
+    await loginDialog.getByText('二维码已过期', { exact: true }).waitFor()
+    qrPhase = 'verifying'
+    await loginDialog.getByRole('button', { name: '重新获取二维码', exact: true }).click()
+    await loginDialog.getByText('App 已确认，正在由官网验证账号…', { exact: true }).waitFor()
+    assert.equal(await loginDialog.getByRole('img', { name: '星巴克官网登录二维码', exact: true }).count(), 0, '官网正在验证时不应提示再次扫码')
+
+    const startsBeforeSave = calls.filter(c => c.path.endsWith('/qr/start')).length
+    failQrFinish = 1
+    qrPhase = 'authorized'
+    await loginDialog.getByText('连接暂时中断，正在继续当前登录…', { exact: true }).waitFor()
+    await page.screenshot({ path: `${output}/${width}-qr-retry.png` })
+    await loginDialog.waitFor({ state: 'detached' })
+    assert.equal(calls.filter(c => c.path.endsWith('/qr/finish')).length, 2, '中断后应重试保存结果')
+    assert.equal(calls.filter(c => c.path.endsWith('/qr/start')).length, startsBeforeSave, '保存重试不应要求用户重新扫码')
     await page.evaluate(() => window.scrollTo(0, 0))
     if (width >= 1024) {
       const categoryBox = await page.getByRole('search', { name: '卡券筛选' }).getByLabel('卡券分类', { exact: true }).boundingBox()
@@ -284,11 +330,21 @@ try {
     await selectAccount('three')
     await page.getByText('当前账号暂无好礼券', { exact: true }).waitFor()
     assert.equal(accounts.length, 2)
+    qrPhase = 'waiting'
+    await page.getByRole('button', { name: '添加星巴克账号', exact: true }).click()
+    await loginDialog.getByRole('button', { name: '短信验证码', exact: true }).click()
+    await loginDialog.getByLabel('手机号', { exact: true }).waitFor()
+    assert.equal(await loginDialog.getByRole('button', { name: '登录并查询卡券', exact: true }).isDisabled(), true)
+    await page.screenshot({ path: `${output}/${width}-sms-login.png` })
+    await loginDialog.getByRole('button', { name: 'App 扫码', exact: true }).click()
+    await loginDialog.getByRole('img', { name: '星巴克官网登录二维码', exact: true }).waitFor()
     unauthorized = true
+    await page.getByRole('link', { name: '登录账号中心', exact: true }).waitFor()
+    assert.equal(await loginDialog.count(), 0, '站点会话过期时应关闭扫码窗口')
     await page.reload()
     await page.getByRole('link', { name: '登录账号中心', exact: true }).waitFor()
     assert.equal(await page.getByRole('button', { name: /查看券码/ }).count(), 0)
-    assert.equal(calls.filter(c => c.path.endsWith('/sms')).length, 1)
+    assert.equal(calls.filter(c => c.path.endsWith('/send')).length, 1)
     await page.close()
     console.log(`starbucks-browser: ${width}px ok, all APIs mocked`)
   }

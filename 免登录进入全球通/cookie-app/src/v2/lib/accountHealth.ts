@@ -36,7 +36,6 @@ function timestamp(value?: string): number | null {
 function hasKnownSecondaryCredentialFailure(account: AccountSummary): boolean {
   return Boolean(
     (account.hasCmccAppCookie === false && account.cmccAppCookieUpdatedAt) ||
-      (account.hasWedRechargeCookie === false && account.wedRechargeCookieUpdatedAt) ||
       (!account.qqtAccessToken && account.qqtAccessTokenCheckedAt),
   )
 }
@@ -66,7 +65,7 @@ export function deriveAccountHealth(
     }
   }
 
-  if (login.hasYunpan) {
+  if (login.hasYunpan && !login.primary10086) {
     const verified = getYunpanCredentialStatus(account).label === '有效'
     const reason = verified ? '云盘 CK 已验证，其他渠道凭据独立维护' : '云盘 CK 已保存，待维护验证'
     return {
@@ -75,16 +74,22 @@ export function deriveAccountHealth(
     }
   }
 
-  if (account.yunpanSessionInvalidAt && account.hasYunpanSession && login.loggedIn) {
+  if (!login.primary10086 && account.yunpanSessionInvalidAt && account.hasYunpanSession && login.loggedIn) {
     return { status: 'maintenance', label: '云盘需补登', reason: '云盘 CK 已失效，其他渠道凭据独立保留',
       description: '云盘 CK 已失效，其他渠道凭据独立保留', actionLabel: '云盘补登',
       tone: 'warning', priority: 2, expiresAt, remainingMs }
   }
 
-  if (account.yunpanSessionInvalidAt && account.hasYunpanSession) {
+  if (!login.primary10086 && account.yunpanSessionInvalidAt && account.hasYunpanSession) {
     return { status: 'invalid', label: '云盘需补登', reason: '云盘 CK 已失效，需要重新云盘登录',
       description: '云盘 CK 已失效，需要重新云盘登录', actionLabel: '云盘补登',
       tone: 'danger', priority: 1, expiresAt, remainingMs }
+  }
+
+  if (login.primary10086 && !login.hasCmcc && login.hasYunpan) {
+    const reason = '10086 登录需确认，云盘记录已保留'
+    return { status: 'maintenance', label: '10086 待确认', reason, description: reason,
+      actionLabel: '重新登录', tone: 'warning', priority: 2, expiresAt, remainingMs }
   }
 
   if (account.cookieInvalidAt) {
@@ -162,6 +167,7 @@ export function deriveAccountHealth(
   if (account.hasCookie) {
     const hasValidationEvidence = Boolean(
       expiresAtMs !== null ||
+        timestamp(account.cookieCheckedAt) !== null ||
         timestamp(account.activationCheckedAt) !== null ||
         timestamp(account.cookieUpdatedAt) !== null ||
         timestamp(account.lastLoginAt) !== null,

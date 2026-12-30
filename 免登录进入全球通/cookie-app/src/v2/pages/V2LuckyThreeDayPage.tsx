@@ -1,3 +1,4 @@
+import { activityErrorDialog } from '../lib/operationFailure'
 import BrandLogo from '@/components/BrandLogo'
 import {
   ArrowLeft,
@@ -18,7 +19,6 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import MessageDialog, { type MessageDialogState } from '@/components/MessageDialog'
 import { cn } from '@/lib/utils'
-import { ApiClientError } from '../lib/api'
 import {
   checkLuckyQualification,
   confirmLuckyOrder,
@@ -35,22 +35,6 @@ import {
 } from '../lib/luckyThreeDayApi'
 
 type Props = { publicMode?: boolean }
-
-function errorDialog(error: unknown): MessageDialogState {
-  if (error instanceof ApiClientError) {
-    return {
-      type: 'error',
-      title: '操作失败',
-      message: error.requestId ? `${error.message}（请求 ${error.requestId}）` : error.message,
-      errorCode: error.errorCode,
-    }
-  }
-  return {
-    type: 'error',
-    title: '操作失败',
-    message: error instanceof Error ? error.message : '请求失败，请稍后重试',
-  }
-}
 
 function formatTime(value?: string, includeDate = false): string {
   if (!value) return '--'
@@ -205,7 +189,7 @@ export default function V2LuckyThreeDayPage({ publicMode = false }: Props) {
         const requested = items.find((item) => item.id === requestedAccountId)
         setAccountId(requested?.id || items[0]?.id || '')
       })
-      .catch((reason) => alive && setMessage(errorDialog(reason)))
+      .catch((reason) => alive && setMessage(activityErrorDialog(reason)))
       .finally(() => alive && setLoading(false))
     return () => { alive = false }
   }, [requestedAccountId])
@@ -226,7 +210,7 @@ export default function V2LuckyThreeDayPage({ publicMode = false }: Props) {
         const active = routeBatch || value.activity.batches.find((item) => item.activityStatus === 1) || value.activity.batches.find((item) => item.activityStatus === 0) || value.activity.batches[0]
         setBatchId(active?.id || 0)
       })
-      .catch((reason) => alive && setMessage(errorDialog(reason)))
+      .catch((reason) => alive && setMessage(activityErrorDialog(reason)))
       .finally(() => alive && setBusy(''))
     return () => { alive = false }
   }, [accountId, params.batchId])
@@ -251,7 +235,7 @@ export default function V2LuckyThreeDayPage({ publicMode = false }: Props) {
       if (!value.activity.batches.some((item) => item.id === batchId)) setBatchId(value.activity.batches[0]?.id || 0)
       if (successMessage) setMessage({ type: 'success', title: '操作成功', message: successMessage })
     } catch (reason) {
-      setMessage(errorDialog(reason))
+      setMessage(activityErrorDialog(reason))
     } finally {
       setBusy('')
     }
@@ -267,7 +251,7 @@ export default function V2LuckyThreeDayPage({ publicMode = false }: Props) {
       setMessage({ type: 'success', title: '签到成功', message: value.result.message || '今日签到成功' })
     } catch (reason) {
       setSignConfirm(false)
-      setMessage(errorDialog(reason))
+      setMessage(activityErrorDialog(reason))
     } finally {
       setBusy('')
     }
@@ -293,7 +277,7 @@ export default function V2LuckyThreeDayPage({ publicMode = false }: Props) {
       setSmsDeadline(0)
       setAttemptId(crypto.randomUUID())
     } catch (reason) {
-      setMessage(errorDialog(reason))
+      setMessage(activityErrorDialog(reason))
     } finally {
       setBusy('')
     }
@@ -308,7 +292,7 @@ export default function V2LuckyThreeDayPage({ publicMode = false }: Props) {
       setSmsDeadline(Date.now() + 60_000)
       setMessage({ type: 'success', title: '验证码已发送', message: value.sms.message || '请留意当前号码收到的短信' })
     } catch (reason) {
-      setMessage(errorDialog(reason))
+      setMessage(activityErrorDialog(reason))
     } finally {
       setBusy('')
     }
@@ -322,7 +306,7 @@ export default function V2LuckyThreeDayPage({ publicMode = false }: Props) {
       setSelectedProduct(undefined)
       await refresh(`${value.result.message}${value.replayed ? '（已复用原请求结果）' : ''}`)
     } catch (reason) {
-      setMessage(errorDialog(reason))
+      setMessage(activityErrorDialog(reason))
     } finally {
       setBusy('')
     }
@@ -334,7 +318,7 @@ export default function V2LuckyThreeDayPage({ publicMode = false }: Props) {
       await saveLuckyBenefitOverride({ batchId: product.batchId, skuId: product.skuId, ...input })
       await refresh('权益配置已保存')
     } catch (reason) {
-      setMessage(errorDialog(reason))
+      setMessage(activityErrorDialog(reason))
     } finally {
       setBusy('')
     }
@@ -352,21 +336,21 @@ export default function V2LuckyThreeDayPage({ publicMode = false }: Props) {
       </div>
 
       <section className="border-y border-zinc-200 bg-white px-4 py-4">
-        <label className="block max-w-xl"><span className="mb-1.5 block text-xs font-medium text-zinc-600">活动账号</span><select value={accountId} onChange={(event) => setAccountId(event.target.value)} disabled={loading || Boolean(busy)} className="h-10 w-full rounded-md border border-zinc-300 bg-white px-3 text-sm text-zinc-950 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100 disabled:bg-zinc-100">{accounts.length === 0 ? <option value="">暂无可用账号</option> : null}{accounts.map((account) => <option key={account.id} value={account.id}>{account.label} {account.displayPhone}</option>)}</select></label>
+        <label className="block max-w-xl"><span className="mb-1.5 block text-xs font-medium text-zinc-600">活动账号</span><select value={accountId} onChange={(event) => setAccountId(event.target.value)} disabled={loading || Boolean(busy)} className="h-10 w-full rounded-md border border-zinc-300 bg-white px-3 text-sm text-zinc-950 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100 disabled:bg-zinc-100">{accounts.length === 0 ? <option value="">{loading || message ? '请选择活动账号' : '暂无可用账号'}</option> : null}{accounts.map((account) => <option key={account.id} value={account.id}>{account.label} {account.displayPhone}</option>)}</select></label>
       </section>
 
-      {!dashboard && busy === 'status' ? <div className="grid min-h-64 place-items-center border-y border-zinc-200 bg-white text-sm text-zinc-500"><div className="text-center"><Loader2 className="mx-auto mb-2 h-6 w-6 animate-spin text-emerald-700" />正在准备爱购凭证并查询活动</div></div> : null}
+      {!dashboard && busy === 'status' ? <span className="sr-only" role="status">正在查询活动</span> : null}
 
-      {dashboard && !detailMode ? (
+      {!detailMode && (dashboard || !publicMode) ? (
         <>
-          <section className="space-y-3">
-            <div className="flex flex-wrap items-end justify-between gap-3"><div><h2 className="text-base font-semibold text-zinc-950">每日累签</h2><p className="mt-1 text-xs text-zinc-500">已完成 {dashboard.sign.accumulateCount} 次</p></div><button type="button" onClick={() => setSignConfirm(true)} disabled={!canSign || Boolean(busy)} className="inline-flex h-9 items-center justify-center gap-2 rounded-md bg-zinc-950 px-4 text-sm font-semibold text-white hover:bg-zinc-800 disabled:opacity-45"><CalendarDays className="h-4 w-4" />{dashboard.sign.signToday ? '今日已签到' : '今日签到'}</button></div>
-            <div className="grid gap-3 sm:grid-cols-3">{dashboard.sign.rewards.map((reward, index) => { const complete = index < dashboard.sign.accumulateCount; const current = index === dashboard.sign.accumulateCount && !dashboard.sign.signToday; return <article key={reward.skuId} className={cn('grid min-w-0 grid-cols-[60px_minmax(0,1fr)] gap-3 rounded-md border p-3', complete ? 'border-emerald-200 bg-emerald-50' : current ? 'border-zinc-400 bg-white' : 'border-zinc-200 bg-zinc-50')}><div className="grid aspect-square place-items-center overflow-hidden rounded-md bg-white">{reward.awardPicUrl ? <img src={reward.awardPicUrl} alt="" className="h-full w-full object-contain" /> : <Gift className="h-6 w-6 text-rose-600" />}</div><div className="min-w-0"><div className="flex items-center gap-1.5 text-xs font-medium text-zinc-500">{complete ? <Check className="h-3.5 w-3.5 text-emerald-700" /> : null}第 {reward.signDays} 次</div><strong className="mt-1 block break-words text-sm text-zinc-950">{reward.awardName}</strong><span className={cn('mt-1 block text-xs', reward.hasRemainCount ? 'text-zinc-500' : 'text-red-700')}>{reward.hasRemainCount ? (complete ? '已完成' : '待签到') : '奖励已领完'}</span></div></article> })}</div>
+          <section className="space-y-3" aria-busy={loading || busy === 'status'}>
+            <div className="flex flex-wrap items-end justify-between gap-3"><div><h2 className="text-base font-semibold text-zinc-950">每日累签</h2><p className="mt-1 text-xs text-zinc-500">已完成 {dashboard?.sign.accumulateCount ?? '—'} 次</p></div><button type="button" onClick={() => setSignConfirm(true)} disabled={!canSign || Boolean(busy)} className="inline-flex h-9 items-center justify-center gap-2 rounded-md bg-zinc-950 px-4 text-sm font-semibold text-white hover:bg-zinc-800 disabled:opacity-45"><CalendarDays className="h-4 w-4" />{dashboard?.sign.signToday ? '今日已签到' : '今日签到'}</button></div>
+            <div className="grid gap-3 sm:grid-cols-3">{dashboard?.sign.rewards.map((reward, index) => { const complete = index < dashboard.sign.accumulateCount; const current = index === dashboard.sign.accumulateCount && !dashboard.sign.signToday; return <article key={reward.skuId} className={cn('grid min-w-0 grid-cols-[60px_minmax(0,1fr)] gap-3 rounded-md border p-3', complete ? 'border-emerald-200 bg-emerald-50' : current ? 'border-zinc-400 bg-white' : 'border-zinc-200 bg-zinc-50')}><div className="grid aspect-square place-items-center overflow-hidden rounded-md bg-white">{reward.awardPicUrl ? <img src={reward.awardPicUrl} alt="" className="h-full w-full object-contain" /> : <Gift className="h-6 w-6 text-rose-600" />}</div><div className="min-w-0"><div className="flex items-center gap-1.5 text-xs font-medium text-zinc-500">{complete ? <Check className="h-3.5 w-3.5 text-emerald-700" /> : null}第 {reward.signDays} 次</div><strong className="mt-1 block break-words text-sm text-zinc-950">{reward.awardName}</strong><span className={cn('mt-1 block text-xs', reward.hasRemainCount ? 'text-zinc-500' : 'text-red-700')}>{reward.hasRemainCount ? (complete ? '已完成' : '待签到') : '奖励已领完'}</span></div></article> })}</div>
           </section>
 
           <section className="space-y-3">
             <div><h2 className="text-base font-semibold text-zinc-950">话费券秒杀</h2><p className="mt-1 text-xs text-zinc-500">点击权益进入详情页，可提前等待并尝试领取</p></div>
-            <div className="flex gap-2 overflow-x-auto pb-1">{dashboard.activity.batches.map((batch) => <button key={batch.id} type="button" onClick={() => setBatchId(batch.id)} className={cn('h-9 shrink-0 rounded-md px-3 text-xs font-medium ring-1 ring-inset', batch.id === activeBatch?.id ? 'bg-zinc-950 text-white ring-zinc-950' : 'bg-white text-zinc-600 ring-zinc-200 hover:bg-zinc-50')}>{batchLabel(batch)}</button>)}</div>
+            <div className="flex gap-2 overflow-x-auto pb-1">{dashboard?.activity.batches.map((batch) => <button key={batch.id} type="button" onClick={() => setBatchId(batch.id)} className={cn('h-9 shrink-0 rounded-md px-3 text-xs font-medium ring-1 ring-inset', batch.id === activeBatch?.id ? 'bg-zinc-950 text-white ring-zinc-950' : 'bg-white text-zinc-600 ring-zinc-200 hover:bg-zinc-50')}>{batchLabel(batch)}</button>)}</div>
             {activeBatch ? <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-y border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-600"><span className="inline-flex items-center gap-1.5"><Clock3 className="h-3.5 w-3.5" />{formatTime(activeBatch.startTime, true)} - {formatTime(activeBatch.endTime, true)}</span><span>{activeBatch.activityStatus === 0 ? '即将开始' : activeBatch.activityStatus === 1 ? '抢购中' : '已结束'}</span></div> : null}
             <div className="space-y-2">{(activeBatch?.products || []).map((product) => <ProductRow key={`${product.batchId}:${product.skuId}`} product={product} onOpen={() => openProduct(product)} />)}</div>
           </section>

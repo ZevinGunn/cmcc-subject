@@ -1,0 +1,1683 @@
+diff --git a/backend/internal/bootstrap/compose_config_test.go b/backend/internal/bootstrap/compose_config_test.go
+index 68e5e01a099b1e94f67d3a730634872abd74ce84..d65ade0629014fd5d738e32cf58f0b119f983280 100644
+--- a/backend/internal/bootstrap/compose_config_test.go
++++ b/backend/internal/bootstrap/compose_config_test.go
+@@ -8,19 +8,39 @@ import (
+ 	"gopkg.in/yaml.v3"
+ )
+ 
+-func TestComposeTokenManagersReceiveAuthorizationRefreshPolicy(t *testing.T) {
++type composeConfig struct {
++	Services map[string]struct {
++		Environment map[string]string `yaml:"environment"`
++		Networks    interface{}       `yaml:"networks"`
++		Ports       []string          `yaml:"ports"`
++		StopGrace   string            `yaml:"stop_grace_period"`
++	} `yaml:"services"`
++	Networks map[string]struct {
++		IPAM struct {
++			Config []struct {
++				Subnet  string `yaml:"subnet"`
++				Gateway string `yaml:"gateway"`
++				IPRange string `yaml:"ip_range"`
++			} `yaml:"config"`
++		} `yaml:"ipam"`
++	} `yaml:"networks"`
++}
++
++func readCompose(t *testing.T) composeConfig {
++	t.Helper()
+ 	data, err := os.ReadFile(filepath.Join("..", "..", "..", "docker-compose.yml"))
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+-	var compose struct {
+-		Services map[string]struct {
+-			Environment map[string]string `yaml:"environment"`
+-		} `yaml:"services"`
+-	}
++	var compose composeConfig
+ 	if err := yaml.Unmarshal(data, &compose); err != nil {
+ 		t.Fatal(err)
+ 	}
++	return compose
++}
++
++func TestComposeTokenManagersReceiveAuthorizationRefreshPolicy(t *testing.T) {
++	compose := readCompose(t)
+ 	// Decode YAML merges to check what each process actually inherits. The
+ 	// Compose substitution must keep an explicit zero, with the runtime's
+ 	// 72-hour default used only when the deployment setting is absent/empty.
+@@ -32,32 +52,41 @@ func TestComposeTokenManagersReceiveAuthorizationRefreshPolicy(t *testing.T) {
+ 	}
+ }
+ 
+-func TestComposeProxyTrustMatchesFrontendNetworkIdentity(t *testing.T) {
+-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "docker-compose.yml"))
+-	if err != nil {
+-		t.Fatal(err)
++func TestComposeRuntimePolicy(t *testing.T) {
++	compose := readCompose(t)
++	// Inspect service values after YAML merges. A global text search misses
++	// overrides and swapped grace periods.
++	for _, name := range []string{"backend-admin-init", "backend-migrate", "backend-api", "backend-worker"} {
++		env := compose.Services[name].Environment
++		if env["TASK_CONFIG_SYNC_ON_STARTUP"] != "false" {
++			t.Errorf("%s must not sync task configuration on startup", name)
++		}
++		if env["FIELD_CRYPTO_ALLOW_LEGACY_NO_AAD"] != "${FIELD_CRYPTO_ALLOW_LEGACY_NO_AAD:-false}" {
++			t.Errorf("%s must retain the AAD cutover default", name)
++		}
+ 	}
+-	var compose struct {
+-		Services map[string]struct {
+-			Environment map[string]string `yaml:"environment"`
+-			Networks    interface{}       `yaml:"networks"`
+-		} `yaml:"services"`
+-		Networks map[string]struct {
+-			IPAM struct {
+-				Config []struct {
+-					Subnet  string `yaml:"subnet"`
+-					Gateway string `yaml:"gateway"`
+-					IPRange string `yaml:"ip_range"`
+-				} `yaml:"config"`
+-			} `yaml:"ipam"`
+-		} `yaml:"networks"`
++	for name, grace := range map[string]string{"backend-api": "60s", "backend-worker": "75s"} {
++		service := compose.Services[name]
++		if service.StopGrace != grace {
++			t.Errorf("%s stop_grace_period = %q, want %q", name, service.StopGrace, grace)
++		}
++		if service.Environment["TASK_QUEUE_BACKEND"] != "${TASK_QUEUE_BACKEND:-streams}" {
++			t.Errorf("%s must default to Streams", name)
++		}
+ 	}
+-	if err := yaml.Unmarshal(data, &compose); err != nil {
+-		t.Fatal(err)
++	// Host port 3000 belongs to the public ARPU service.
++	ports := compose.Services["grafana"].Ports
++	if len(ports) != 1 || ports[0] != "127.0.0.1:3300:3000" {
++		t.Errorf("Grafana must only publish on loopback port 3300, got %q", ports)
+ 	}
++}
++
++func TestComposeProxyTrustMatchesFrontendNetworkIdentity(t *testing.T) {
++	compose := readCompose(t)
+ 	frontend := compose.Services["frontend"]
+-	network := frontend.Networks.(map[string]interface{})["caiyun-network"].(map[string]interface{})
+-	address := network["ipv4_address"].(string)
++	networks, _ := frontend.Networks.(map[string]interface{})
++	network, _ := networks["caiyun-network"].(map[string]interface{})
++	address, _ := network["ipv4_address"].(string)
+ 	api := compose.Services["backend-api"].Environment
+ 	if address != "${CAIYUN_FRONTEND_IP:-172.30.139.10}" || api["TRUSTED_PROXIES"] != "${TRUSTED_PROXIES:-"+address+"}" || api["REVERSE_PROXY_REQUIRED"] != "true" {
+ 		t.Fatalf("proxy trust no longer matches the frontend identity: address=%s API=%v", address, api["TRUSTED_PROXIES"])
+diff --git a/deploy/DOCKER_COMPOSE.md b/deploy/DOCKER_COMPOSE.md
+index c7573c86f9978fd83a8536cb8d94f157f4a9df62..3f8e9fdfd1f92d8b684ec824abee6a8ad76f04d4 100644
+--- a/deploy/DOCKER_COMPOSE.md
++++ b/deploy/DOCKER_COMPOSE.md
+@@ -10,7 +10,7 @@ Browser -> 127.0.0.1:80 (frontend/nginx) -> backend-api:8080
+ backend-worker -> Redis queue -> MySQL
+ backend-migrate -> MySQL（一次性发布门禁）
+ backend-admin-init -> MySQL（一次性管理员初始化）
+-Grafana -> 127.0.0.1:3000
++Grafana -> 127.0.0.1:3300
+ ```
+ 
+ 宿主机端口均绑定到 `127.0.0.1`：
+@@ -22,7 +22,7 @@ Grafana -> 127.0.0.1:3000
+ | Worker 监控 | `127.0.0.1:${CAIYUN_WORKER_PORT:-8081}` | `8081` | 无 |
+ | MySQL | Compose 内部 `mysql:3306` | `3306` | `mysql-data` |
+ | Redis | Compose 内部 `redis:6379` | `6379` | `redis-data` |
+-| Grafana | `127.0.0.1:3000` | `3000` | `grafana-data` |
++| Grafana | `127.0.0.1:3300` | `3000` | `grafana-data` |
+ 
+ 公网访问应通过宿主机 Nginx、负载均衡器或隧道服务转发，不应直接修改数据库和 Redis 为全网监听。
+ 
+diff --git a/deploy/monitoring/README.md b/deploy/monitoring/README.md
+index 700e3795c26376436c6db2aed1ca803169cd711b..6d1134705785ec5b98aef155e5324cb67a4a0d4b 100644
+--- a/deploy/monitoring/README.md
++++ b/deploy/monitoring/README.md
+@@ -102,7 +102,7 @@ sudo systemctl reload prometheus
+ 4. 选择对应 Prometheus 数据源并保存。
+ 5. 验证时间范围、时区和变量是否匹配生产环境。
+ 
+-Compose 中 Grafana 默认映射到 `127.0.0.1:3000`。首次启动必须修改管理员密码，并通过 Nginx、VPN 或 SSH 隧道访问，不要直接开放公网端口。
++Compose 中 Grafana 默认映射到 `127.0.0.1:3300`。首次启动必须修改管理员密码，并通过 Nginx、VPN 或 SSH 隧道访问，不要直接开放公网端口。
+ 
+ ## 7. 关键指标
+ 
+@@ -139,4 +139,4 @@ curl -fsS http://127.0.0.1:8081/readyz
+ 
+ 若 Prometheus 显示 `401/403`，检查令牌是否注入到对应进程；若显示连接失败，检查监听地址、防火墙、Service 和 NetworkPolicy；若端点正常但看板无数据，检查 Prometheus target、标签和 Grafana 数据源。
+ 
+-完整排查步骤见 [`../TROUBLESHOOTING.md`](../TROUBLESHOOTING.md)。
+\ No newline at end of file
++完整排查步骤见 [`../TROUBLESHOOTING.md`](../TROUBLESHOOTING.md)。
+diff --git a/docker-compose.yml b/docker-compose.yml
+index 5ec92401c7d99e57942c61296c8071cbb4444de1..5ffb1bc75a0f10bceb2c5c3a5261126a4a192bc8 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -243,7 +243,8 @@ services:
+     container_name: caiyun-grafana
+     restart: unless-stopped
+     ports:
+-      - "127.0.0.1:3000:3000"
++      # 宿主机 3000 由 ARPU 公网入口使用。
++      - "127.0.0.1:3300:3000"
+     environment:
+       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD is required}
+diff --git a/frontend/docs/E2E_TESTING.md b/frontend/docs/E2E_TESTING.md
+index 42e9229fc0ce0f8f4a17662dcc13d086386dfa80..b65d30c6cfcceb2b1c2207e35db74499fdca8121 100644
+--- a/frontend/docs/E2E_TESTING.md
++++ b/frontend/docs/E2E_TESTING.md
+@@ -17,6 +17,16 @@
+ 
+ 测试默认通过 Playwright `page.route` Mock `/api/**` 请求，并在浏览器上下文中替换 WebSocket，避免依赖真实后端服务，适合在 CI 中稳定运行。
+ 
++## 会话失效和导航
++
++HTTP 和实时连接共享 `auth:clear` 事件。Pinia 的 `store/auth.ts` 负责清空会话，`main.ts` 将 `utils/session-navigation.ts` 的通知交给 Vue Router。API 模块不导入路由实例。导航等当前事件完成再触发，以免守卫仍读取旧的登录状态。
++
++- HTTP 首次非静默失效携带当前路径和查询参数。登录页不重复跳转，同时失效的后续请求仅清理状态。
++- 实时连接续期返回 401 或 403 后停止重连，直接回到登录页。其他错误保留原退避流程。
++- 导航和路由守卫都通过 `safeRedirect` 校验站内路径。缺失或不可用时回退到根路径。
++
++变更时运行 `npm run test:unit` 及 `npm run e2e -- e2e/auth.spec.ts e2e/session-refresh.spec.ts`，覆盖静默探测、并发失效、登录页保护、续期失败和双标签页协调。切换分支后先构建当前版本，避免预览服务继续使用旧产物。
++
+ ## 常用命令
+ 
+ ```bash
+diff --git a/frontend/e2e/auth.spec.ts b/frontend/e2e/auth.spec.ts
+index afaba5e57dd2cf1acb1607232054136347045ba1..f5c059b3447f1784979ec185f4f8e4bd210885df 100644
+--- a/frontend/e2e/auth.spec.ts
++++ b/frontend/e2e/auth.spec.ts
+@@ -80,6 +80,12 @@ test('管理员登录状态可访问主要业务模块', async ({ page }) => {
+   await page.getByRole('menuitem', { name: /管理/ }).click()
+   await expect(page).toHaveURL(/\/admin$/)
+   await expect(page.getByText('管理员面板')).toBeVisible()
++
++  // 旧书签保留路径，公告管理与管理面板共用同一个标签页。
++  await page.goto('/announcements')
++  await expect(page).toHaveURL(/\/admin\?tab=announcements$/)
++  await expect(page.getByRole('tab', { name: '公告管理' })).toHaveAttribute('aria-selected', 'true')
++  await expect(page.getByText('E2E 公告')).toBeVisible()
+ })
+ 
+ test('普通用户不展示队列监控，也不请求管理员接口', async ({ page }) => {
+@@ -101,8 +107,28 @@ test('普通用户不展示队列监控，也不请求管理员接口', async ({
+   await expect(page.getByRole('menuitem', { name: '管理', exact: true })).toHaveCount(0)
+   expect(privateRequests).toEqual([])
+ 
+-  await page.goto('/admin')
+-  await expect(page).toHaveURL(/\/dashboard$/)
+-  await expect(page.getByText('任务执行状态', { exact: true })).toHaveCount(0)
+-  expect(privateRequests).toEqual([])
++  for (const path of ['/admin', '/announcements']) {
++    await page.goto(path)
++    await expect(page).toHaveURL(/\/dashboard$/)
++    await expect(page.getByText('任务执行状态', { exact: true })).toHaveCount(0)
++    expect(privateRequests).toEqual([])
++  }
++})
++
++test('登录后会话失效时，先清除状态再跳转并保留原页面和查询参数', async ({ page }) => {
++  await mockBackend(page)
++  await authenticateAsAdmin(page)
++  let expired = false
++  const denied = { status: 401, json: { code: 401, message: 'expired' } }
++  await page.route('**/api/v1/auth/me', route => expired ? route.fulfill(denied) : route.fallback())
++  await page.route('**/api/v1/auth/refresh', route => route.fulfill(denied))
++  await page.route(url => url.pathname === '/api/v1/admin/accounts', route => {
++    expired = true
++    return route.fulfill(denied)
++  })
++
++  await page.goto('/accounts?source=fixture')
++  await expect(page).toHaveURL(url =>
++    url.pathname === '/login' && url.searchParams.get('redirect') === '/accounts?source=fixture')
++  await expect(page.getByRole('heading', { name: '欢迎回来' })).toBeVisible()
+ })
+diff --git a/frontend/src/api/axios.test.ts b/frontend/src/api/axios.test.ts
+index 0dbb3356c6266803fdfcf8946eec1054897eb236..17d97bd46e929a511d4883dbe535057fd809aa33 100644
+--- a/frontend/src/api/axios.test.ts
++++ b/frontend/src/api/axios.test.ts
+@@ -1,12 +1,15 @@
++import { onLoginRequired } from '@/utils/session-navigation'
+ import axios, { AxiosError, type AxiosAdapter, type AxiosResponse } from 'axios'
+ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+ 
+ vi.mock('element-plus', () => ({ ElMessage: { error: vi.fn() } }))
+-vi.mock('@/router', () => ({ default: { replace: vi.fn() } }))
++const replace = vi.fn()
++let removeHandler: () => void
+ 
+ describe('browser session refresh coordination', () => {
+   const defaultAdapter = axios.defaults.adapter
+   beforeEach(() => {
++    removeHandler = onLoginRequired(replace)
+     // Each imported axios module below represents an independent browser tab;
+     // only the browser lock manager and cookie-backed server session are shared.
+     let tail = Promise.resolve()
+@@ -22,6 +25,9 @@ describe('browser session refresh coordination', () => {
+   })
+ 
+   afterEach(() => {
++    removeHandler()
++    window.history.replaceState({}, '', '/')
++    replace.mockClear()
+     axios.defaults.adapter = defaultAdapter
+     vi.unstubAllGlobals()
+     vi.restoreAllMocks()
+@@ -33,6 +39,36 @@ describe('browser session refresh coordination', () => {
+     return { get: (url: string) => module.http.get(url, { adapter }) }
+   }
+ 
++  const unauthorized: AxiosAdapter = async config => {
++    const response: AxiosResponse = { config, status: 401, statusText: 'Unauthorized', headers: {}, data: {} }
++    throw new AxiosError('Unauthorized', 'ERR_BAD_REQUEST', config, undefined, response)
++  }
++
++  it('clears each failed request but redirects once with the local path and search only', async () => {
++    window.history.replaceState({}, '', '/accounts?tab=me#fragment')
++    const clear = vi.fn()
++    window.addEventListener('auth:clear', clear)
++    try {
++      const client = await tab(unauthorized)
++      await Promise.allSettled([client.get('/api/v1/auth/login'), client.get('/api/v1/auth/login')])
++      await vi.waitFor(() => expect(replace).toHaveBeenCalledTimes(1))
++      expect(replace).toHaveBeenCalledWith({ name: 'Login', query: { redirect: '/accounts?tab=me' } })
++      expect(clear).toHaveBeenCalledTimes(2)
++    } finally {
++      window.removeEventListener('auth:clear', clear)
++    }
++  })
++
++  it('does not redirect on the login page or for a silent session probe', async () => {
++    axios.defaults.adapter = unauthorized
++    window.history.replaceState({}, '', '/accounts')
++    const client = await tab(unauthorized)
++    await expect(client.get('/api/v1/auth/me')).rejects.toBeDefined()
++    window.history.replaceState({}, '', '/login?redirect=/accounts')
++    await expect(client.get('/api/v1/auth/login')).rejects.toBeDefined()
++    expect(replace).not.toHaveBeenCalled()
++  })
++
+   it('rotates once for simultaneous 401s in separate tabs and retries both requests', async () => {
+     let active = false
+     let rotations = 0
+diff --git a/frontend/src/api/axios.ts b/frontend/src/api/axios.ts
+index 2030d5b285fd96595c03ee21c73ba7ef8a6ed1ab..64d3a307da6a7653397d95947a2248c5989d09c3 100644
+--- a/frontend/src/api/axios.ts
++++ b/frontend/src/api/axios.ts
+@@ -1,3 +1,4 @@
++import { clearExpiredSession } from '@/utils/session-navigation'
+ import axios, { type AxiosError, type AxiosInstance, type AxiosRequestConfig, type AxiosResponse } from 'axios'
+ import { ElMessage } from 'element-plus'
+ import { withSessionRefreshLock } from './session-refresh-lock'
+@@ -11,13 +12,6 @@ interface AppAxiosRequestConfig extends AxiosRequestConfig {
+   _authRetry?: boolean
+ }
+ 
+-function appPath(path: string): string {
+-  const base = import.meta.env.BASE_URL || '/'
+-  const normalizedBase = base.endsWith('/') ? base.slice(0, -1) : base
+-  const normalizedPath = path.startsWith('/') ? path : `/${path}`
+-  return `${normalizedBase}${normalizedPath}` || normalizedPath
+-}
+-
+ // 创建 axios 实例
+ const service: AxiosInstance = axios.create({
+   // 注意：本项目各接口 `url` 已包含 `/api/v1/...` 前缀，因此这里默认不再追加 `/api`，
+@@ -119,28 +113,6 @@ function validationErrorMessage(data: ErrorResponseBody): string {
+   return first || '提交内容校验失败，请检查后重试'
+ }
+ 
+-function isLoginPath(path: string): boolean {
+-  return path === appPath('/login') || path.startsWith(`${appPath('/login')}?`)
+-}
+-
+-function safeCurrentRedirect(): string {
+-  const current = window.location.pathname + window.location.search
+-  if (!current.startsWith('/') || current.startsWith('//') || current.includes('\\')) {
+-    return '/'
+-  }
+-  return current
+-}
+-
+-function redirectToLogin(): void {
+-  if (isLoginPath(window.location.pathname)) {
+-    return
+-  }
+-  const redirect = safeCurrentRedirect()
+-  void import('@/router').then(({ default: router }) => {
+-    router.replace({ name: 'Login', query: redirect !== '/' ? { redirect } : undefined })
+-  })
+-}
+-
+ // 响应拦截器
+ service.interceptors.response.use(
+   (response: AxiosResponse) => {
+@@ -177,14 +149,14 @@ service.interceptors.response.use(
+         case 401:
+           if (!isSilentAuthError(error)) {
+             // 多个并发请求同时 401 时，只提示/跳转一次，避免刷屏。
+-            if (!authExpiredHandled) {
++            const firstFailure = !authExpiredHandled
++            if (firstFailure) {
+               authExpiredHandled = true
+               ElMessage.error('登录已过期，请重新登录')
+-              redirectToLogin()
+             }
+             // 清除登录状态。会话探测请求由调用方自行处理，不触发全局提示。
+             localStorage.removeItem('user')
+-            window.dispatchEvent(new Event('auth:clear'))
++            clearExpiredSession(firstFailure ? 'resume' : 'none')
+           }
+           break
+         case 403:
+diff --git a/frontend/src/api/websocket.test.ts b/frontend/src/api/websocket.test.ts
+index 9f631e6304b3639aea6094bdc0f696e35face7cf..d743410a17758850cb8979fcc927bfd2fd10c551 100644
+--- a/frontend/src/api/websocket.test.ts
++++ b/frontend/src/api/websocket.test.ts
+@@ -1,14 +1,12 @@
++import { onLoginRequired } from '@/utils/session-navigation'
+ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+ import { isOperationUpdatedMessage, WebSocketClient, type WsMessage } from './websocket'
+ import { refreshBrowserSession } from './axios'
+ 
+ vi.mock('./axios', () => ({ refreshBrowserSession: vi.fn() }))
+ 
+-vi.mock('@/router', () => ({
+-  default: {
+-    replace: vi.fn()
+-  }
+-}))
++const replace = vi.fn()
++let removeHandler: () => void
+ 
+ class MockWebSocket {
+   static CONNECTING = 0
+@@ -113,6 +111,7 @@ describe('WebSocketClient', () => {
+   let originalEventSource: typeof EventSource
+ 
+   beforeEach(() => {
++    removeHandler = onLoginRequired(replace)
+     vi.mocked(refreshBrowserSession).mockReset().mockResolvedValue(undefined)
+     vi.useFakeTimers()
+     MockWebSocket.instances = []
+@@ -125,6 +124,7 @@ describe('WebSocketClient', () => {
+   })
+ 
+   afterEach(() => {
++    removeHandler()
+     globalThis.WebSocket = originalWebSocket
+     globalThis.EventSource = originalEventSource
+     vi.unstubAllEnvs()
+@@ -373,8 +373,9 @@ describe('WebSocketClient', () => {
+   })
+ 
+ 
+-  it('dispatches auth clear and skips reconnect on auth close code', async () => {
+-    vi.mocked(refreshBrowserSession).mockRejectedValue({ response: { status: 401 } })
++  it.each([401, 403])('clears auth and opens Login without a return URL on reconnect status %i', async status => {
++    replace.mockClear()
++    vi.mocked(refreshBrowserSession).mockRejectedValue({ response: { status } })
+     const client = new WebSocketClient()
+     const authClear = vi.fn()
+     window.addEventListener('auth:clear', authClear)
+@@ -387,6 +388,8 @@ describe('WebSocketClient', () => {
+     await vi.advanceTimersByTimeAsync(30000)
+ 
+     expect(authClear).toHaveBeenCalledTimes(1)
++    expect(replace).toHaveBeenCalledTimes(1)
++    expect(replace).toHaveBeenCalledWith({ name: 'Login' })
+     expect(MockWebSocket.instances).toHaveLength(1)
+ 
+     window.removeEventListener('auth:clear', authClear)
+diff --git a/frontend/src/api/websocket.ts b/frontend/src/api/websocket.ts
+index 03a274b2c94640256aa58acac8ccb92a5b9233b3..42516417bceaaf7424c45c98936ac90577319b29 100644
+--- a/frontend/src/api/websocket.ts
++++ b/frontend/src/api/websocket.ts
+@@ -1,3 +1,4 @@
++import { clearExpiredSession } from '@/utils/session-navigation'
+ import { ref, type Ref } from 'vue'
+ import { refreshBrowserSession } from './axios'
+ import { operationStatuses, type OperationUpdatedEvent } from './generated/operation-contract'
+@@ -420,10 +421,7 @@ export class WebSocketClient {
+       if (status === 401 || status === 403) {
+         this.manualClose = true
+         this.clearReconnectTimer()
+-        window.dispatchEvent(new Event('auth:clear'))
+-        void import('@/router').then(({ default: router }) => {
+-          router.replace({ name: 'Login' })
+-        })
++        clearExpiredSession('login')
+       } else {
+         this.scheduleReconnect()
+       }
+diff --git a/frontend/src/components/dashboard/AnnouncementPanel.vue b/frontend/src/components/dashboard/AnnouncementPanel.vue
+index acf5c4a187f2559e9fcc00fb19c2c8f27c5c981e..9727b2b6e4e77004e2fc20b97015c28f26eb84a2 100644
+--- a/frontend/src/components/dashboard/AnnouncementPanel.vue
++++ b/frontend/src/components/dashboard/AnnouncementPanel.vue
+@@ -78,7 +78,7 @@
+           </div>
+         </div>
+         <div class="announcement-date">
+-          {{ formatDateTime(item.created_at) }}
++          {{ formatAnnouncementTime(item.created_at) }}
+         </div>
+       </div>
+     </div>
+@@ -86,6 +86,7 @@
+ </template>
+ 
+ <script setup lang="ts">
++import { formatAnnouncementTime } from '@/utils/announcements'
+ import type { Announcement } from '../../api/announcement'
+ 
+ defineProps<{
+@@ -99,18 +100,6 @@ defineEmits<{
+   (event: 'mark-all-read'): void
+   (event: 'open', announcement: Announcement): void
+ }>()
+-
+-const formatDateTime = (value: string) => {
+-  const date = new Date(value)
+-  if (Number.isNaN(date.getTime())) return value
+-  return date.toLocaleString('zh-CN', {
+-    year: 'numeric',
+-    month: '2-digit',
+-    day: '2-digit',
+-    hour: '2-digit',
+-    minute: '2-digit'
+-  })
+-}
+ </script>
+ 
+ <style scoped>
+diff --git a/frontend/src/main.ts b/frontend/src/main.ts
+index 553e1db2290df5317615c93884fad54cd35b2e3b..5cd0f46df164b94acc403ee8fbc6a34d32d13834 100644
+--- a/frontend/src/main.ts
++++ b/frontend/src/main.ts
+@@ -9,6 +9,7 @@ import './styles/workspace.css'
+ import './styles/interaction.css'
+ import App from './App.vue'
+ import router from './router'
++import { onLoginRequired } from './utils/session-navigation'
+ 
+ const app = createApp(App)
+ 
+@@ -20,6 +21,9 @@ import { useAuthStore } from './store/auth'
+ const authStore = useAuthStore()
+ authStore.initialize()
+ 
++const stopLoginNavigation = onLoginRequired(target => { void router.replace(target) })
++if (import.meta.hot) import.meta.hot.dispose(stopLoginNavigation)
++
+ app.use(router)
+ app.use(ElLoading)
+ 
+diff --git a/frontend/src/router/index.ts b/frontend/src/router/index.ts
+index 61c88928bc7eb7f61944f3a44a00e9997e64d05b..f592a4c6b235bafa25803e256fb55fa10132c6fb 100644
+--- a/frontend/src/router/index.ts
++++ b/frontend/src/router/index.ts
+@@ -1,3 +1,4 @@
++import { safeRedirect } from '@/utils/session-navigation'
+ import { createRouter, createWebHistory } from 'vue-router'
+ import { useAuthStore } from '@/store/auth'
+ 
+@@ -82,17 +83,6 @@ const router = createRouter({
+   ]
+ })
+ 
+-function safeRedirect(value: unknown): string {
+-  const redirect = Array.isArray(value) ? value[0] : value
+-  if (typeof redirect !== 'string') {
+-    return '/'
+-  }
+-  if (!redirect.startsWith('/') || redirect.startsWith('//') || redirect.includes('\\')) {
+-    return '/'
+-  }
+-  return redirect
+-}
+-
+ router.beforeEach(async (to, _from, next) => {
+   const authStore = useAuthStore()
+   const shouldProbeSession = !authStore.isAuthenticated
+diff --git a/frontend/src/utils/account-order.test.ts b/frontend/src/utils/account-order.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..8b469eec6eb07c976538a0216f0a468ca2e0ddb1
+--- /dev/null
++++ b/frontend/src/utils/account-order.test.ts
+@@ -0,0 +1,29 @@
++import { describe, expect, it } from 'vitest'
++import type { Account } from '@/api/account'
++import { sortAccountsByAvailability } from './account-order'
++
++function account(id: number, active: boolean, cloud: number, created = ''): Account {
++  return {
++    id, is_active: active, cloud_count: cloud, created_at: created,
++    user_id: 1, phone: '', platform: '', expire_at: 0, remark: '', jwt_error_count: 0, updated_at: ''
++  }
++}
++
++describe('account availability order', () => {
++  it('prioritizes active accounts, then cloud count, then creation time, without mutating the source', () => {
++    const list = Object.freeze([
++      account(1, false, 200),
++      account(2, true, 10, '2026-12-01T00:00:00Z'),
++      account(3, true, 10, '2026-12-02T00:00:00Z'),
++      account(4, true, 20, '2026-11-01T00:00:00Z')
++    ])
++    expect(sortAccountsByAvailability(list).map(item => item.id)).toEqual([4, 3, 2, 1])
++    expect(list.map(item => item.id)).toEqual([1, 2, 3, 4])
++  })
++
++  it('treats invalid or missing dates as zero and keeps equal records in input order', () => {
++    const list = [account(2, false, 0, 'invalid'), account(1, false, 0), account(3, false, 0, '2020-01-01')]
++    expect(sortAccountsByAvailability(list).map(item => item.id)).toEqual([3, 2, 1])
++    expect(sortAccountsByAvailability([])).toEqual([])
++  })
++})
+diff --git a/frontend/src/utils/account-order.ts b/frontend/src/utils/account-order.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..6a50e4ee92fd74c1da583c2f127253fe12160a46
+--- /dev/null
++++ b/frontend/src/utils/account-order.ts
+@@ -0,0 +1,19 @@
++import type { Account } from '@/api/account'
++
++// 管理列表和用户自己的可选账号采用同一排序，搜索结果仅按启用状态分组，组内保持原序。
++export const sortAccountsByAvailability = (list: readonly Account[]) => {
++  const getTime = (value?: string) => {
++    const time = value ? new Date(value).getTime() : 0
++    return Number.isNaN(time) ? 0 : time
++  }
++
++  return [...list].sort((a, b) => {
++    const activeDiff = Number(Boolean(b.is_active)) - Number(Boolean(a.is_active))
++    if (activeDiff !== 0) return activeDiff
++
++    const cloudDiff = Number(b.cloud_count || 0) - Number(a.cloud_count || 0)
++    if (cloudDiff !== 0) return cloudDiff
++
++    return getTime(b.created_at) - getTime(a.created_at)
++  })
++}
+diff --git a/frontend/src/utils/announcements.test.ts b/frontend/src/utils/announcements.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c10f3af88274d28ddd8f28ede857bae99aa64423
+--- /dev/null
++++ b/frontend/src/utils/announcements.test.ts
+@@ -0,0 +1,40 @@
++import { beforeEach, describe, expect, it } from 'vitest'
++import { formatAnnouncementTime, loadReadAnnouncementIDs, saveReadAnnouncementIDs } from './announcements'
++
++describe('announcement display and read markers', () => {
++  beforeEach(() => localStorage.clear())
++
++  it('keeps local time to the minute, falling back to the input for invalid dates', () => {
++    const value = '2026-12-31T23:59:59Z'
++    expect(formatAnnouncementTime(value)).toBe(new Date(value).toLocaleString('zh-CN', {
++      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
++    }))
++    expect(formatAnnouncementTime('unknown')).toBe('unknown')
++    expect(formatAnnouncementTime('')).toBe('')
++  })
++
++  it('reads legacy IDs before per-user IDs, deduplicating positive integers', () => {
++    localStorage.setItem('dismissedAnnouncements', '[9, "3", 0, -2, null, 4.5, "abc"]')
++    localStorage.setItem('readAnnouncements:4', '[3, "7", 7, 10]')
++    expect(loadReadAnnouncementIDs(localStorage, 4)).toEqual([9, 3, 7, 10])
++    expect(loadReadAnnouncementIDs(localStorage, 5)).toEqual([9, 3])
++    expect(loadReadAnnouncementIDs(localStorage)).toEqual([9, 3])
++  })
++
++  it('persists only the current user, retaining the existing guest key fallback', () => {
++    saveReadAnnouncementIDs(localStorage, undefined, [5])
++    saveReadAnnouncementIDs(localStorage, 7, [6, 8])
++    expect(localStorage.getItem('readAnnouncements:guest')).toBe('[5]')
++    expect(loadReadAnnouncementIDs(localStorage, 0)).toEqual([5])
++    expect(loadReadAnnouncementIDs(localStorage, 7)).toEqual([6, 8])
++    expect(loadReadAnnouncementIDs(localStorage, 9)).toEqual([])
++  })
++
++  it.each(['{', '{}', 'null'])('removes only malformed storage %s while retaining valid markers', value => {
++    localStorage.setItem('dismissedAnnouncements', '[3]')
++    localStorage.setItem('readAnnouncements:1', value)
++    expect(loadReadAnnouncementIDs(localStorage, 1)).toEqual([3])
++    expect(localStorage.getItem('readAnnouncements:1')).toBeNull()
++    expect(localStorage.getItem('dismissedAnnouncements')).toBe('[3]')
++  })
++})
+diff --git a/frontend/src/utils/announcements.ts b/frontend/src/utils/announcements.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..2db649726a679a90a1a5a0c5d60eb63b94920858
+--- /dev/null
++++ b/frontend/src/utils/announcements.ts
+@@ -0,0 +1,44 @@
++// 公告列表和详情使用浏览器本地时间，管理列表和弹窗沿用各自的显示精度。
++export const formatAnnouncementTime = (value: string) => {
++  const date = new Date(value)
++  if (Number.isNaN(date.getTime())) return value
++  return date.toLocaleString('zh-CN', {
++    year: 'numeric',
++    month: '2-digit',
++    day: '2-digit',
++    hour: '2-digit',
++    minute: '2-digit'
++  })
++}
++
++const readKey = (userID?: number) => `readAnnouncements:${userID || 'guest'}`
++
++function loadIDs(storage: Storage, key: string): number[] {
++  const rawValue = storage.getItem(key)
++  if (!rawValue) return []
++
++  try {
++    const parsedValue = JSON.parse(rawValue)
++    if (!Array.isArray(parsedValue)) {
++      storage.removeItem(key)
++      return []
++    }
++    return parsedValue
++      .map(item => Number(item))
++      .filter(item => Number.isInteger(item) && item > 0)
++  } catch {
++    storage.removeItem(key)
++    return []
++  }
++}
++
++export function loadReadAnnouncementIDs(storage: Storage, userID?: number): number[] {
++  // 兼容旧版全局关闭记录，按旧记录在前、用户记录在后的顺序去重。
++  const legacy = loadIDs(storage, 'dismissedAnnouncements')
++  const current = loadIDs(storage, readKey(userID))
++  return Array.from(new Set([...legacy, ...current]))
++}
++
++export function saveReadAnnouncementIDs(storage: Storage, userID: number | undefined, ids: readonly number[]) {
++  storage.setItem(readKey(userID), JSON.stringify(ids))
++}
+diff --git a/frontend/src/utils/session-navigation.test.ts b/frontend/src/utils/session-navigation.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9d82ae00c349d7fad5953440a2d8b58f389a5a37
+--- /dev/null
++++ b/frontend/src/utils/session-navigation.test.ts
+@@ -0,0 +1,55 @@
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import { clearExpiredSession, onLoginRequired, safeRedirect } from './session-navigation'
++
++describe('expired session navigation', () => {
++  afterEach(() => {
++    window.history.replaceState({}, '', '/')
++    vi.unstubAllEnvs()
++  })
++
++  it('uses the same safe local destination for navigation and router query values', () => {
++    expect(safeRedirect(['/accounts?tab=mine', '/other'])).toBe('/accounts?tab=mine')
++    for (const invalid of [null, undefined, 1, [], {}, 'accounts', '//external.invalid', '/\\external.invalid', 'https://external.invalid']) {
++      expect(safeRedirect(invalid)).toBe('/')
++    }
++  })
++
++  it('clears state before replacing the route, omits root redirects and removes the listener', async () => {
++    const calls: string[] = []
++    const replace = vi.fn(() => { calls.push('route') })
++    const stop = onLoginRequired(replace)
++    const clear = () => { calls.push('clear') }
++    window.addEventListener('auth:clear', clear)
++    try {
++      clearExpiredSession('resume')
++      await Promise.resolve()
++      expect(calls).toEqual(['clear', 'route'])
++      expect(replace).toHaveBeenCalledWith({ name: 'Login', query: undefined })
++    } finally {
++      stop()
++      window.removeEventListener('auth:clear', clear)
++    }
++    clearExpiredSession('login')
++    await Promise.resolve()
++    expect(replace).toHaveBeenCalledTimes(1)
++  })
++
++  it.each(['/panel', '/panel/'])('does not redirect an HTTP failure on the login page under %s', async base => {
++    vi.stubEnv('BASE_URL', base)
++    const replace = vi.fn()
++    const stop = onLoginRequired(replace)
++    try {
++      window.history.replaceState({}, '', '/panel/login?redirect=/dashboard')
++      clearExpiredSession('resume')
++      window.dispatchEvent(new Event('auth:clear'))
++      clearExpiredSession('none')
++      await Promise.resolve()
++      expect(replace).not.toHaveBeenCalled()
++      clearExpiredSession('login')
++      await Promise.resolve()
++      expect(replace).toHaveBeenCalledWith({ name: 'Login' })
++    } finally {
++      stop()
++    }
++  })
++})
+diff --git a/frontend/src/utils/session-navigation.ts b/frontend/src/utils/session-navigation.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c16c74698c25b5b213a99a4977740e293923f2f3
+--- /dev/null
++++ b/frontend/src/utils/session-navigation.ts
+@@ -0,0 +1,38 @@
++// HTTP 首次失效保留原页，实时连接失效直接登录，重复的 HTTP 错误只清理状态。
++type LoginAction = 'resume' | 'login' | 'none'
++type LoginTarget = { name: 'Login'; query?: { redirect: string } }
++
++export function clearExpiredSession(action: LoginAction): void {
++  window.dispatchEvent(new CustomEvent('auth:clear', { detail: action }))
++}
++
++export function safeRedirect(value: unknown): string {
++  const redirect = Array.isArray(value) ? value[0] : value
++  if (typeof redirect !== 'string') {
++    return '/'
++  }
++  if (!redirect.startsWith('/') || redirect.startsWith('//') || redirect.includes('\\')) {
++    return '/'
++  }
++  return redirect
++}
++
++export function onLoginRequired(replace: (target: LoginTarget) => void): () => void {
++  function handle(event: Event) {
++    if (!(event instanceof CustomEvent)) return
++    if (event.detail === 'login') {
++      queueMicrotask(() => replace({ name: 'Login' }))
++      return
++    }
++    if (event.detail !== 'resume') return
++
++    const login = (import.meta.env.BASE_URL || '/').replace(/\/$/, '') + '/login'
++    const { pathname, search } = window.location
++    if (pathname === login || pathname.startsWith(login + '?')) return
++    const redirect = safeRedirect(pathname + search)
++    // 让当前事件中的所有状态清理先完成，再运行导航守卫。
++    queueMicrotask(() => replace({ name: 'Login', query: redirect !== '/' ? { redirect } : undefined }))
++  }
++  window.addEventListener('auth:clear', handle)
++  return () => window.removeEventListener('auth:clear', handle)
++}
+diff --git a/frontend/src/views/AccountManage.vue b/frontend/src/views/AccountManage.vue
+index 35b2db1a2a921981fe044477890646a1a2536153..3874cfca06969146fcf43dd163ac2791b56d1d09 100644
+--- a/frontend/src/views/AccountManage.vue
++++ b/frontend/src/views/AccountManage.vue
+@@ -417,6 +417,7 @@
+ </template>
+ 
+ <script setup lang="ts">
++import { sortAccountsByAvailability } from '@/utils/account-order'
+ import PageHeader from '@/components/PageHeader.vue'
+ import { Plus } from '@element-plus/icons-vue'
+ import { useMediaQuery } from '@/composables/useMediaQuery'
+@@ -567,23 +568,6 @@ const rules = reactive<FormRules>({
+ 
+ const canManageAccount = (account: Account) => !isAdmin.value || account.user_id === authStore.user?.id
+ 
+-const sortAccountsByAvailability = (list: Account[]) => {
+-  const getTime = (value?: string) => {
+-    const time = value ? new Date(value).getTime() : 0
+-    return Number.isNaN(time) ? 0 : time
+-  }
+-
+-  return [...list].sort((a, b) => {
+-    const activeDiff = Number(Boolean(b.is_active)) - Number(Boolean(a.is_active))
+-    if (activeDiff !== 0) return activeDiff
+-
+-    const cloudDiff = Number(b.cloud_count || 0) - Number(a.cloud_count || 0)
+-    if (cloudDiff !== 0) return cloudDiff
+-
+-    return getTime(b.created_at) - getTime(a.created_at)
+-  })
+-}
+-
+ // 加载账号列表
+ const loadAccounts = async () => {
+   await latestAccountRequest(
+diff --git a/frontend/src/views/AnnouncementManage.vue b/frontend/src/views/AnnouncementManage.vue
+deleted file mode 100644
+index c5d2bc242c6ea9b078bb3fb7de1fd27171c51c1d..0000000000000000000000000000000000000000
+--- a/frontend/src/views/AnnouncementManage.vue
++++ /dev/null
+@@ -1,593 +0,0 @@
+-<template>
+-  <div class="announcement-manage">
+-    <div class="page-header">
+-      <div class="header-title">
+-        <el-icon :size="isMobile ? 20 : 24">
+-          <Bell />
+-        </el-icon>
+-        <span>公告管理</span>
+-      </div>
+-      <el-button
+-        type="primary"
+-        :size="isMobile ? 'small' : 'default'"
+-        @click="showAddDialog"
+-      >
+-        <el-icon><Plus /></el-icon>
+-        {{ isMobile ? '发布' : '发布公告' }}
+-      </el-button>
+-    </div>
+-
+-    <el-card class="announcement-list">
+-      <!-- 桌面端表格 -->
+-      <el-table
+-        v-if="!isMobile"
+-        v-loading="loading"
+-        :data="announcements"
+-        stripe
+-      >
+-        <el-table-column
+-          type="index"
+-          width="50"
+-        />
+-        <el-table-column
+-          prop="title"
+-          label="标题"
+-          min-width="200"
+-        >
+-          <template #default="{ row }">
+-            <div class="title-cell">
+-              <el-tag
+-                v-if="row.is_top"
+-                type="danger"
+-                size="small"
+-                effect="dark"
+-              >
+-                置顶
+-              </el-tag>
+-              <el-tag
+-                v-if="row.is_popup"
+-                type="warning"
+-                size="small"
+-                class="ml-2"
+-              >
+-                弹窗
+-              </el-tag>
+-              <span class="title-text">{{ row.title }}</span>
+-            </div>
+-          </template>
+-        </el-table-column>
+-        <el-table-column
+-          prop="is_published"
+-          label="状态"
+-          width="100"
+-        >
+-          <template #default="{ row }">
+-            <el-tag :type="row.is_published ? 'success' : 'info'">
+-              {{ row.is_published ? '已发布' : '已下架' }}
+-            </el-tag>
+-          </template>
+-        </el-table-column>
+-        <el-table-column
+-          prop="created_at"
+-          label="创建时间"
+-          width="180"
+-        >
+-          <template #default="{ row }">
+-            {{ formatDate(row.created_at) }}
+-          </template>
+-        </el-table-column>
+-        <el-table-column
+-          label="操作"
+-          width="200"
+-          fixed="right"
+-        >
+-          <template #default="{ row }">
+-            <el-button
+-              size="small"
+-              @click="viewAnnouncement(row)"
+-            >
+-              查看
+-            </el-button>
+-            <el-button
+-              size="small"
+-              type="primary"
+-              @click="editAnnouncement(row)"
+-            >
+-              编辑
+-            </el-button>
+-            <el-button
+-              size="small"
+-              type="danger"
+-              @click="deleteAnnouncement(row)"
+-            >
+-              删除
+-            </el-button>
+-          </template>
+-        </el-table-column>
+-      </el-table>
+-
+-      <!-- 移动端卡片列表 -->
+-      <div
+-        v-else
+-        class="mobile-card-list"
+-      >
+-        <el-card
+-          v-for="item in announcements"
+-          :key="item.id"
+-          class="mobile-announcement-card"
+-          shadow="hover"
+-        >
+-          <div class="mobile-announcement-header">
+-            <span class="mobile-announcement-title">{{ item.title }}</span>
+-            <div class="mobile-announcement-tags">
+-              <el-tag
+-                v-if="item.is_top"
+-                type="danger"
+-                size="small"
+-                effect="dark"
+-              >
+-                置顶
+-              </el-tag>
+-              <el-tag
+-                v-if="item.is_popup"
+-                type="warning"
+-                size="small"
+-              >
+-                弹窗
+-              </el-tag>
+-              <el-tag
+-                :type="item.is_published ? 'success' : 'info'"
+-                size="small"
+-              >
+-                {{ item.is_published ? '已发布' : '已下架' }}
+-              </el-tag>
+-            </div>
+-          </div>
+-          <div class="mobile-announcement-time">
+-            {{ formatDate(item.created_at) }}
+-          </div>
+-          <div class="mobile-announcement-actions">
+-            <el-button
+-              size="small"
+-              @click="viewAnnouncement(item)"
+-            >
+-              查看
+-            </el-button>
+-            <el-button
+-              size="small"
+-              type="primary"
+-              @click="editAnnouncement(item)"
+-            >
+-              编辑
+-            </el-button>
+-            <el-button
+-              size="small"
+-              type="danger"
+-              @click="deleteAnnouncement(item)"
+-            >
+-              删除
+-            </el-button>
+-          </div>
+-        </el-card>
+-      </div>
+-    </el-card>
+-
+-    <!-- 添加/编辑公告对话框 -->
+-    <el-dialog
+-      v-model="dialogVisible"
+-      :title="isEditing ? '编辑公告' : '发布公告'"
+-      :width="isMobile ? '95%' : '700px'"
+-      class="announcement-dialog"
+-    >
+-      <el-form
+-        ref="formRef"
+-        :model="form"
+-        label-position="top"
+-        :rules="rules"
+-      >
+-        <el-form-item
+-          label="公告标题"
+-          prop="title"
+-        >
+-          <el-input
+-            v-model="form.title"
+-            placeholder="请输入公告标题"
+-            maxlength="100"
+-            show-word-limit
+-          />
+-        </el-form-item>
+-        <el-form-item
+-          label="公告内容"
+-          prop="content"
+-        >
+-          <el-input
+-            v-model="form.content"
+-            type="textarea"
+-            :rows="6"
+-            placeholder="请输入公告内容"
+-            maxlength="2000"
+-            show-word-limit
+-          />
+-        </el-form-item>
+-        <el-form-item>
+-          <div class="form-options">
+-            <el-checkbox
+-              v-model="form.is_popup"
+-              label="弹窗显示"
+-              border
+-            />
+-            <el-checkbox
+-              v-model="form.is_top"
+-              label="置顶"
+-              border
+-            />
+-            <el-checkbox
+-              v-if="isEditing"
+-              v-model="form.is_published"
+-              label="发布状态"
+-              border
+-            />
+-          </div>
+-        </el-form-item>
+-        <el-form-item
+-          v-if="form.is_popup"
+-          class="tip-item"
+-        >
+-          <el-alert
+-            title="弹窗公告说明"
+-            type="info"
+-            :closable="false"
+-            description="开启弹窗后，仅置顶且未读的弹窗公告会自动弹出一次；其他已发布公告会展示在首页公告列表中。"
+-          />
+-        </el-form-item>
+-      </el-form>
+-      <template #footer>
+-        <el-button @click="dialogVisible = false">
+-          取消
+-        </el-button>
+-        <el-button
+-          type="primary"
+-          :loading="submitting"
+-          @click="submitForm"
+-        >
+-          确定
+-        </el-button>
+-      </template>
+-    </el-dialog>
+-
+-    <!-- 查看公告对话框 -->
+-    <el-dialog
+-      v-model="viewDialogVisible"
+-      title="公告详情"
+-      :width="isMobile ? '95%' : '600px'"
+-      class="view-dialog"
+-    >
+-      <div class="view-content">
+-        <h3 class="view-title">
+-          {{ currentAnnouncement?.title }}
+-        </h3>
+-        <div class="view-meta">
+-          <el-tag
+-            v-if="currentAnnouncement?.is_top"
+-            type="danger"
+-            size="small"
+-          >
+-            置顶
+-          </el-tag>
+-          <el-tag
+-            v-if="currentAnnouncement?.is_popup"
+-            type="warning"
+-            size="small"
+-          >
+-            弹窗
+-          </el-tag>
+-          <span class="view-time">{{ formatDate(currentAnnouncement?.created_at) }}</span>
+-        </div>
+-        <div class="view-body">
+-          {{ currentAnnouncement?.content }}
+-        </div>
+-      </div>
+-    </el-dialog>
+-  </div>
+-</template>
+-
+-<script setup lang="ts">
+-import { ref, onMounted, onUnmounted } from 'vue'
+-import { ElMessage, ElMessageBox } from 'element-plus'
+-import { Bell, Plus } from '@element-plus/icons-vue'
+-import {
+-  getAllAnnouncements,
+-  createAnnouncement,
+-  updateAnnouncement,
+-  deleteAnnouncement as apiDeleteAnnouncement,
+-  type Announcement,
+-  type CreateAnnouncementRequest,
+-  type UpdateAnnouncementRequest
+-} from '@/api/announcement'
+-
+-const loading = ref(false)
+-const announcements = ref<Announcement[]>([])
+-const dialogVisible = ref(false)
+-const viewDialogVisible = ref(false)
+-const isEditing = ref(false)
+-const submitting = ref(false)
+-const currentAnnouncement = ref<Announcement | null>(null)
+-const formRef = ref()
+-
+-// 移动端检测
+-const isMobile = ref(false)
+-const checkMobile = () => {
+-  isMobile.value = window.innerWidth <= 768
+-}
+-
+-const form = ref({
+-  id: 0,
+-  title: '',
+-  content: '',
+-  is_popup: false,
+-  is_top: false,
+-  is_published: true
+-})
+-
+-const rules = {
+-  title: [{ required: true, message: '请输入公告标题', trigger: 'blur' }],
+-  content: [{ required: true, message: '请输入公告内容', trigger: 'blur' }]
+-}
+-
+-const formatDate = (date: string | undefined) => {
+-  if (!date) return ''
+-  return new Date(date).toLocaleString('zh-CN')
+-}
+-
+-const loadAnnouncements = async () => {
+-  loading.value = true
+-  try {
+-    const res: any = await getAllAnnouncements()
+-    announcements.value = res.announcements || []
+-  } catch (error: any) {
+-    ElMessage.error('加载公告失败：' + error.message)
+-  } finally {
+-    loading.value = false
+-  }
+-}
+-
+-const showAddDialog = () => {
+-  isEditing.value = false
+-  form.value = {
+-    id: 0,
+-    title: '',
+-    content: '',
+-    is_popup: false,
+-    is_top: false,
+-    is_published: true
+-  }
+-  dialogVisible.value = true
+-}
+-
+-const editAnnouncement = (row: Announcement) => {
+-  isEditing.value = true
+-  form.value = {
+-    id: row.id,
+-    title: row.title,
+-    content: row.content,
+-    is_popup: row.is_popup,
+-    is_top: row.is_top,
+-    is_published: row.is_published
+-  }
+-  dialogVisible.value = true
+-}
+-
+-const viewAnnouncement = (row: Announcement) => {
+-  currentAnnouncement.value = row
+-  viewDialogVisible.value = true
+-}
+-
+-const submitForm = async () => {
+-  const valid = await formRef.value?.validate().catch(() => false)
+-  if (!valid) return
+-
+-  submitting.value = true
+-  try {
+-    if (isEditing.value) {
+-      const data: UpdateAnnouncementRequest = {
+-        title: form.value.title,
+-        content: form.value.content,
+-        is_popup: form.value.is_popup,
+-        is_top: form.value.is_top,
+-        is_published: form.value.is_published
+-      }
+-      await updateAnnouncement(form.value.id, data)
+-      ElMessage.success('更新成功')
+-    } else {
+-      const data: CreateAnnouncementRequest = {
+-        title: form.value.title,
+-        content: form.value.content,
+-        is_popup: form.value.is_popup,
+-        is_top: form.value.is_top
+-      }
+-      await createAnnouncement(data)
+-      ElMessage.success('发布成功')
+-    }
+-    dialogVisible.value = false
+-    loadAnnouncements()
+-  } catch (error: any) {
+-    ElMessage.error(isEditing.value ? '更新失败：' : '发布失败：' + error.message)
+-  } finally {
+-    submitting.value = false
+-  }
+-}
+-
+-const deleteAnnouncement = async (row: Announcement) => {
+-  try {
+-    await ElMessageBox.confirm('确定要删除这条公告吗？', '确认删除', {
+-      confirmButtonText: '确定',
+-      cancelButtonText: '取消',
+-      type: 'warning'
+-    })
+-    await apiDeleteAnnouncement(row.id)
+-    ElMessage.success('删除成功')
+-    loadAnnouncements()
+-  } catch (error: any) {
+-    if (error !== 'cancel') {
+-      ElMessage.error('删除失败：' + error.message)
+-    }
+-  }
+-}
+-
+-onMounted(() => {
+-  checkMobile()
+-  window.addEventListener('resize', checkMobile)
+-  loadAnnouncements()
+-})
+-
+-onUnmounted(() => {
+-  window.removeEventListener('resize', checkMobile)
+-})
+-</script>
+-
+-<style scoped>
+-.announcement-manage {
+-  padding: 20px;
+-}
+-
+-.page-header {
+-  display: flex;
+-  justify-content: space-between;
+-  align-items: center;
+-  margin-bottom: 20px;
+-}
+-
+-.header-title {
+-  display: flex;
+-  align-items: center;
+-  gap: 10px;
+-  font-size: 20px;
+-  font-weight: 600;
+-  color: #303133;
+-}
+-
+-.announcement-list {
+-  min-height: 400px;
+-}
+-
+-.title-cell {
+-  display: flex;
+-  align-items: center;
+-  gap: 8px;
+-}
+-
+-.title-text {
+-  flex: 1;
+-  overflow: hidden;
+-  text-overflow: ellipsis;
+-  white-space: nowrap;
+-}
+-
+-.ml-2 {
+-  margin-left: 8px;
+-}
+-
+-.form-options {
+-  display: flex;
+-  gap: 16px;
+-}
+-
+-/* 移动端样式 */
+-.mobile-card-list {
+-  display: flex;
+-  flex-direction: column;
+-  gap: 12px;
+-}
+-
+-.mobile-announcement-card {
+-  border-radius: 12px;
+-  background: rgba(255, 255, 255, 0.7);
+-  backdrop-filter: blur(10px);
+-  -webkit-backdrop-filter: blur(10px);
+-  border: 1px solid rgba(255, 255, 255, 0.6);
+-}
+-
+-.mobile-announcement-header {
+-  display: flex;
+-  flex-direction: column;
+-  gap: 8px;
+-  margin-bottom: 8px;
+-}
+-
+-.mobile-announcement-title {
+-  font-size: 15px;
+-  font-weight: 600;
+-  color: #337ecc;
+-  line-height: 1.4;
+-}
+-
+-.mobile-announcement-tags {
+-  display: flex;
+-  gap: 6px;
+-  flex-wrap: wrap;
+-}
+-
+-.mobile-announcement-time {
+-  font-size: 12px;
+-  color: #6b7280;
+-  margin-bottom: 12px;
+-}
+-
+-.mobile-announcement-actions {
+-  display: flex;
+-  gap: 8px;
+-  justify-content: flex-end;
+-}
+-
+-.tip-item {
+-  margin-bottom: 0;
+-}
+-
+-.view-content {
+-  padding: 10px;
+-}
+-
+-.view-title {
+-  font-size: 18px;
+-  font-weight: 600;
+-  color: #303133;
+-  margin: 0 0 16px 0;
+-  line-height: 1.4;
+-}
+-
+-.view-meta {
+-  display: flex;
+-  align-items: center;
+-  gap: 10px;
+-  margin-bottom: 20px;
+-  padding-bottom: 16px;
+-  border-bottom: 1px solid #e4e7ed;
+-}
+-
+-.view-time {
+-  color: #909399;
+-  font-size: 13px;
+-}
+-
+-.view-body {
+-  font-size: 14px;
+-  line-height: 1.8;
+-  color: #606266;
+-  white-space: pre-wrap;
+-}
+-
+-/* 移动端适配 */
+-@media (max-width: 768px) {
+-  .announcement-manage {
+-    padding: 12px;
+-  }
+-
+-  .page-header {
+-    margin-bottom: 16px;
+-  }
+-
+-  .header-title {
+-    font-size: 18px;
+-  }
+-}
+-</style>
+diff --git a/frontend/src/views/Dashboard.vue b/frontend/src/views/Dashboard.vue
+index 532249f0ce1f0cfeb53643519fee15d5f814ac16..c6b50aa105d2fd9bb63da048050743e66d966d6e 100644
+--- a/frontend/src/views/Dashboard.vue
++++ b/frontend/src/views/Dashboard.vue
+@@ -90,7 +90,7 @@
+           </el-tag>
+         </div>
+         <div class="announcement-detail-time">
+-          发布时间：{{ formatDateTime(currentAnnouncement.created_at) }}
++          发布时间：{{ formatAnnouncementTime(currentAnnouncement.created_at) }}
+         </div>
+         <div class="announcement-detail-content">
+           {{ currentAnnouncement.content }}
+@@ -112,6 +112,8 @@ import { isOperationUpdatedMessage, wsClient, type WsMessage } from '../api/webs
+ import { getAdminDashboard, type AdminDashboardData } from '../api/account'
+ import { useAuthStore } from '../store/auth'
+ import { getAnnouncements, type Announcement } from '../api/announcement'
++import { formatCloudCount, formatTrendDiff } from '@/utils/cloud-trend'
++import { formatAnnouncementTime, loadReadAnnouncementIDs, saveReadAnnouncementIDs } from '@/utils/announcements'
+ import { createCoalescedRefresh } from '@/utils/coalesced-refresh'
+ 
+ const CloudTrendCard = defineAsyncComponent(() => import('../components/dashboard/CloudTrendCard.vue'))
+@@ -185,7 +187,6 @@ const accountRanking = ref<AccountCloudRankingRow[]>([])
+ 
+ // 只显示前10名
+ const topRanking = computed(() => accountRanking.value.slice(0, 10))
+-const readAnnouncementStorageKey = computed(() => `readAnnouncements:${authStore.user?.id || 'guest'}`)
+ const unreadAnnouncementCount = computed(() => {
+   return announcements.value.filter(item => !isAnnouncementRead(item.id)).length
+ })
+@@ -200,59 +201,8 @@ const latestTrendSummary = computed(() => {
+   }
+ })
+ 
+-const formatCloudCount = (value: number | string) => {
+-  const count = Number(value)
+-  if (Number.isNaN(count)) {
+-    return String(value)
+-  }
+-  return count.toLocaleString('zh-CN')
+-}
+-
+-const formatTrendDiff = (value?: number) => {
+-  const count = Number(value || 0)
+-  if (count === 0) return '0'
+-  return `${count > 0 ? '+' : ''}${formatCloudCount(count)}`
+-}
+-
+-const formatDateTime = (value: string) => {
+-  const date = new Date(value)
+-  if (Number.isNaN(date.getTime())) return value
+-  return date.toLocaleString('zh-CN', {
+-    year: 'numeric',
+-    month: '2-digit',
+-    day: '2-digit',
+-    hour: '2-digit',
+-    minute: '2-digit'
+-  })
+-}
+-
+-const loadNumberArrayFromStorage = (key: string) => {
+-  const rawValue = localStorage.getItem(key)
+-  if (!rawValue) return []
+-
+-  try {
+-    const parsedValue = JSON.parse(rawValue)
+-    if (!Array.isArray(parsedValue)) {
+-      localStorage.removeItem(key)
+-      return []
+-    }
+-    return parsedValue
+-      .map(item => Number(item))
+-      .filter(item => Number.isInteger(item) && item > 0)
+-  } catch {
+-    localStorage.removeItem(key)
+-    return []
+-  }
+-}
+-
+-const loadReadAnnouncementIDs = () => {
+-  const legacyDismissed = loadNumberArrayFromStorage('dismissedAnnouncements')
+-  const userRead = loadNumberArrayFromStorage(readAnnouncementStorageKey.value)
+-  readAnnouncementIDs.value = Array.from(new Set([...legacyDismissed, ...userRead]))
+-}
+-
+ const persistReadAnnouncementIDs = () => {
+-  localStorage.setItem(readAnnouncementStorageKey.value, JSON.stringify(readAnnouncementIDs.value))
++  saveReadAnnouncementIDs(localStorage, authStore.user?.id, readAnnouncementIDs.value)
+ }
+ 
+ const isAnnouncementRead = (id: number) => readAnnouncementIDs.value.includes(id)
+@@ -358,7 +308,7 @@ const handleOperationRefresh = (msg: WsMessage) => {
+ }
+ 
+ onMounted(() => {
+-  loadReadAnnouncementIDs()
++  readAnnouncementIDs.value = loadReadAnnouncementIDs(localStorage, authStore.user?.id)
+   void dashboardRefresh.run()
+   loadAnnouncements()
+   wsClient.on('task_summary', handleSummaryRefresh)
+diff --git a/frontend/src/views/ExchangeCenter.vue b/frontend/src/views/ExchangeCenter.vue
+index 6f9069d8083ab3679ad6215df96fcf92e001e614..95b1a78ff6f5d3839eba7f2a0382d669b31b8f9d 100644
+--- a/frontend/src/views/ExchangeCenter.vue
++++ b/frontend/src/views/ExchangeCenter.vue
+@@ -138,6 +138,7 @@
+ </template>
+ 
+ <script setup lang="ts">
++import { sortAccountsByAvailability } from '@/utils/account-order'
+ import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
+ import { useLatestRequest } from '@/composables/useLatestRequest'
+ import { createCoalescedRefresh } from '@/utils/coalesced-refresh'
+@@ -250,23 +251,6 @@ const accountDialogControlSize = computed(() => (
+   isMobile.value || compactAccountDialog.value ? 'default' : 'large'
+ ))
+ 
+-const sortCloudAccounts = (list: Account[]) => {
+-  const getTime = (value?: string) => {
+-    const time = value ? new Date(value).getTime() : 0
+-    return Number.isNaN(time) ? 0 : time
+-  }
+-
+-  return [...list].sort((a, b) => {
+-    const activeDiff = Number(Boolean(b.is_active)) - Number(Boolean(a.is_active))
+-    if (activeDiff !== 0) return activeDiff
+-
+-    const cloudDiff = Number(b.cloud_count || 0) - Number(a.cloud_count || 0)
+-    if (cloudDiff !== 0) return cloudDiff
+-
+-    return getTime(b.created_at) - getTime(a.created_at)
+-  })
+-}
+-
+ const syncViewportState = () => {
+   checkMobile()
+   compactAccountDialog.value = window.innerHeight <= 980 || window.innerWidth <= 1440
+@@ -349,7 +333,7 @@ const loadUserAccounts = async (force = false) => {
+   userAccountsLoading.value = true
+   try {
+     const res = await getAccounts(1, 200)
+-    userAccounts.value = sortCloudAccounts((res.accounts || []).filter((account) => !!account?.id))
++    userAccounts.value = sortAccountsByAvailability((res.accounts || []).filter((account) => !!account?.id))
+     syncDefaultAccountSelection()
+   } catch (error: any) {
+     userAccounts.value = []
+diff --git a/frontend/src/views/Layout.vue b/frontend/src/views/Layout.vue
+index 0a28df71537a78996182498c72ad7dd439044267..512b3fa8624c119f8504a632916b6dd7488eeab1 100644
+--- a/frontend/src/views/Layout.vue
++++ b/frontend/src/views/Layout.vue
+@@ -481,6 +481,7 @@ import Breadcrumb from '@/components/Breadcrumb.vue'
+ import NotificationCenter from '@/components/NotificationCenter.vue'
+ import AnnouncementPopup from '@/components/AnnouncementPopup.vue'
+ import { wsClient } from '@/api/websocket'
++import { loadReadAnnouncementIDs, saveReadAnnouncementIDs } from '@/utils/announcements'
+ import { getPopupAnnouncement, type Announcement } from '@/api/announcement'
+ import { useWorkspaceMotion } from '@/composables/useWorkspaceMotion'
+ import { useNavigationIndicator } from '@/composables/useNavigationIndicator'
+@@ -574,10 +575,6 @@ const prefetchRoute = (path: string) => {
+ 
+ // 是否为管理员
+ const isAdmin = computed(() => authStore.user?.role === 'admin')
+-const readAnnouncementStorageKey = computed(() => {
+-  const userID = authStore.user?.id || 'guest'
+-  return `readAnnouncements:${userID}`
+-})
+ 
+ // 用户头像文字
+ const userInitials = computed(() => {
+@@ -690,37 +687,12 @@ const handleUserMenuVisibility = async (visible: boolean) => {
+   }
+ }
+ 
+-const loadNumberArrayFromStorage = (key: string) => {
+-  const rawValue = localStorage.getItem(key)
+-  if (!rawValue) return []
+-
+-  try {
+-    const parsedValue = JSON.parse(rawValue)
+-    if (!Array.isArray(parsedValue)) {
+-      localStorage.removeItem(key)
+-      return []
+-    }
+-    return parsedValue
+-      .map(item => Number(item))
+-      .filter(item => Number.isInteger(item) && item > 0)
+-  } catch {
+-    localStorage.removeItem(key)
+-    return []
+-  }
+-}
+-
+-const loadReadAnnouncementIDs = () => {
+-  const legacyDismissed = loadNumberArrayFromStorage('dismissedAnnouncements')
+-  const userRead = loadNumberArrayFromStorage(readAnnouncementStorageKey.value)
+-  return Array.from(new Set([...legacyDismissed, ...userRead]))
+-}
+-
+ const markAnnouncementRead = (announcement: Announcement | null) => {
+   if (!announcement) return
+-  const readIDs = loadReadAnnouncementIDs()
++  const readIDs = loadReadAnnouncementIDs(localStorage, authStore.user?.id)
+   if (!readIDs.includes(announcement.id)) {
+     readIDs.push(announcement.id)
+-    localStorage.setItem(readAnnouncementStorageKey.value, JSON.stringify(readIDs))
++    saveReadAnnouncementIDs(localStorage, authStore.user?.id, readIDs)
+   }
+ }
+ 
+@@ -729,7 +701,7 @@ const checkPopupAnnouncement = async () => {
+   try {
+     const res: any = await getPopupAnnouncement()
+     if (res.has_popup && res.announcements && res.announcements.length > 0) {
+-      const readAnnouncements = loadReadAnnouncementIDs()
++      const readAnnouncements = loadReadAnnouncementIDs(localStorage, authStore.user?.id)
+       // 只自动弹出置顶且未读的弹窗公告；其他公告仅展示在首页列表中。
+       const topUnreadPopup = res.announcements.find(
+         (a: Announcement) => a.is_top && a.is_popup && !readAnnouncements.includes(a.id)
+diff --git a/scripts/validate-deployment-hardening.py b/scripts/validate-deployment-hardening.py
+index c546dfc4da75e43ae9fcf5502d44ba4ccc7933da..a5fa1416b2c50d0fd19586b52a9c73cd7d36c8c5 100644
+--- a/scripts/validate-deployment-hardening.py
++++ b/scripts/validate-deployment-hardening.py
+@@ -27,15 +27,8 @@ def main() -> int:
+     ):
+         require(nginx, token, "nginx static artifact deny rules")
+ 
+-    compose = read("docker-compose.yml")
+-    for token in ("backend-api:", "stop_grace_period: 60s", "backend-worker:", "stop_grace_period: 75s"):
+-        require(compose, token, "Compose graceful shutdown")
+-    require(compose, 'TASK_CONFIG_SYNC_ON_STARTUP: "false"', "Compose release write gate")
+-    require(compose, 'TASK_QUEUE_BACKEND: ${TASK_QUEUE_BACKEND:-streams}', "Compose Streams queue default")
+-    require(compose, 'FIELD_CRYPTO_ALLOW_LEGACY_NO_AAD: ${FIELD_CRYPTO_ALLOW_LEGACY_NO_AAD:-false}', "Compose AAD cutover default")
+-    require(compose, 'REVERSE_PROXY_REQUIRED: "true"', "Compose proxy trust startup gate")
+-    require(compose, 'TRUSTED_PROXIES: ${TRUSTED_PROXIES:-${CAIYUN_FRONTEND_IP:-172.30.139.10}}', "Compose frontend proxy identity")
+-    require(compose, 'ipv4_address: ${CAIYUN_FRONTEND_IP:-172.30.139.10}', "Compose stable frontend address")
++    # Compose is validated per service after YAML merges in
++    # backend/internal/bootstrap/compose_config_test.go (CI unit tests).
+     k8s = read("k8s/caiyun.yaml")
+     for token in ('REVERSE_PROXY_REQUIRED: "true"', 'TRUSTED_PROXIES: ""', 'name: backend-api-ingress', 'key: TRUSTED_PROXIES'):
+         require(k8s, token, "Kubernetes proxy trust")

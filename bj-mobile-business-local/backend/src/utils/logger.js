@@ -13,6 +13,7 @@ function redactValue(key, value) {
   if (
     name.includes('password') ||
     name.includes('token') ||
+    name === 'xebtxibt' ||
     name.includes('authorization') ||
     name.includes('cookie') ||
     name.includes('key') ||
@@ -41,6 +42,7 @@ function redactValue(key, value) {
 export function sanitize(input, depth = 0) {
   if (depth > 4) return '[MAX_DEPTH]'
   if (Array.isArray(input)) return input.slice(0, 30).map((item) => sanitize(item, depth + 1))
+  if (typeof input === 'string') return input.replace(/([?&]XEbtxIBt=)[^&\s"'<>]*/gi, '$1[REDACTED]')
   if (!input || typeof input !== 'object') return input
   const out = {}
   for (const [key, value] of Object.entries(input)) {

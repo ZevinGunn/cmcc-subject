@@ -1,3 +1,4 @@
+import { compactPayload } from "../../../shared/payload.js";
 import { clientFor } from "../bmccClient.js";
 
 const CORE_MONTHLY_AREA = "99PLUS2_CORE_MO";
@@ -218,14 +219,6 @@ function attrValues(attrs = [], name) {
     .filter((item) => item?.attrNbr === name || item?.attrName === name || Object.prototype.hasOwnProperty.call(item || {}, name))
     .map((item) => item.attrValue ?? item.value ?? item[name])
     .filter(Boolean);
-}
-
-function compactPayload(payload = {}) {
-  return Object.fromEntries(
-    Object.entries(payload)
-      .map(([key, value]) => [key, typeof value === "string" ? value.trim() : value])
-      .filter(([, value]) => value !== "" && value != null)
-  );
 }
 
 function settledValue(result, fallback) {

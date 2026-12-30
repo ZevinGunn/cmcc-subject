@@ -1,3 +1,5 @@
+import type { PuzzlePicture } from '../../shared/wedPuzzlePlanner.js'
+import { permissionDenied, safeFailure } from './credentialMaintenance.js'
 import { httpsRequestText } from './cmccHttp.js'
 
 const WED_BASE = 'https://wx.10086.cn'
@@ -8,19 +10,7 @@ const WED_UA =
 const WED_PAGE_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36'
 
-export type WedRechargePictureInfo = {
-  activeIndex?: number
-  drawTimes?: string
-  pictureList?: Record<string, Record<string, string>>
-  r4Status?: number
-  r5Status?: number
-  r6Status?: number
-  r4DrawStatus?: number
-  r5DrawStatus?: number
-  r6DrawStatus?: number
-  cardNo?: string
-  raw: unknown
-}
+export type WedRechargePictureInfo = PuzzlePicture & { cardNo?: string; raw: unknown }
 
 export type WedRechargeDrawResult = {
   receiveTime?: string
@@ -300,7 +290,8 @@ function ensureSuccess(payload: unknown, okCodes: string[]): void {
   const code = getString(payload, 'code')
   if (code && okCodes.includes(code)) return
   if (code === 'GOTO_LOGIN') throw new WedAuthenticationExpired()
-  throw new Error(upstreamMessage(payload))
+  const message = upstreamMessage(payload)
+  throw new Error(permissionDenied(message) ? safeFailure(message) : message)
 }
 
 function decodeMaybeBase64Json(text: string): unknown {
@@ -323,37 +314,6 @@ function decodeMaybeBase64Json(text: string): unknown {
 }
 
 async function postJson(args: {
-  url: string
-  cookie: string
-  referer: string
-  body: Record<string, unknown>
-  accept?: string
-  extraHeaders?: Record<string, string>
-}): Promise<unknown> {
-  const body = JSON.stringify(args.body)
-  const res = await httpsRequestText({
-    url: args.url,
-    method: 'POST',
-    headers: headers({
-      cookie: args.cookie,
-      referer: args.referer,
-      accept: args.accept,
-      extra: {
-        'Content-Length': Buffer.byteLength(body).toString(),
-        ...(args.extraHeaders ?? {}),
-      },
-    }),
-    body,
-    timeoutMs: 15000,
-  })
-  if (res.statusCode === 401) throw new WedAuthenticationExpired()
-  if (res.statusCode < 200 || res.statusCode >= 300) {
-    throw new Error(`周三拼图接口 HTTP ${res.statusCode}`)
-  }
-  return decodeMaybeBase64Json(res.bodyText)
-}
-
-async function postJsonOrBase64Json(args: {
   url: string
   cookie: string
   referer: string
@@ -483,7 +443,7 @@ export async function wedRechargeTaskList(args: {
   cookie: string
 }): Promise<WedRechargeTask[]> {
   const session = await prepareWedRechargeSession({ cookie: args.cookie })
-  const payload = await postJsonOrBase64Json({
+  const payload = await postJson({
     url: `${WED_BASE}/hlwyxhdhub/api/wedrecharge/taskList`,
     cookie: session.cookie,
     referer: WED_BIND_REFERER,

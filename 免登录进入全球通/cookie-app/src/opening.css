@@ -1,0 +1,141 @@
+/* 独立加载，入口脚本还在下载时也能绘制。公开页沿用自身品牌和浅色背景。 */
+:root:not([data-opening-color]) .opening-screen[data-startup] { display: none; }
+.opening-view,
+.opening-error {
+  --open-accent: #2563eb;
+  --open-highlight: #08b5cf;
+  --open-track: #dce6f5;
+  --open-muted: #536782;
+  --open-icon: url('/brand/cmcc/logo.png');
+  --open-size: clamp(76px, 9.5vmin, 94px);
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  box-sizing: border-box;
+  font: 600 clamp(21px, 2.8vmin, 26px)/1.4 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  color: var(--ink, #15243b);
+  text-align: center;
+}
+.opening-screen {
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: 32px 16px max(32px, 9vh);
+  background-color: #f3f6fa;
+  background-image:
+    radial-gradient(ellipse at 50% 44%, #ffffff 0%, transparent 56%),
+    radial-gradient(ellipse at 0 42%, #dbeaff 0%, transparent 53%),
+    radial-gradient(ellipse at 100% 60%, #d9f3f7 0%, transparent 50%);
+}
+.opening-screen::before,
+.opening-inline::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset-inline: 0;
+  top: 46%;
+  height: clamp(230px, 41vw, 65vh);
+  transform: translateY(-50%);
+  background: linear-gradient(90deg, var(--open-accent), transparent 43% 57%, var(--open-highlight));
+  opacity: .33;
+  -webkit-mask: url('./opening-waves.svg') center / 100% 100% no-repeat;
+  mask: url('./opening-waves.svg') center / 100% 100% no-repeat;
+}
+.opening-error { font-size: 14px; font-weight: 400; }
+.opening-error [role='alert'] {
+  border-radius: 18px;
+  padding: 30px 24px;
+  box-shadow: 0 12px 44px -12px #17365124;
+}
+.opening-error h2 { color: inherit; }
+:root[data-opening-color='dark'] .opening-error [role='alert'] {
+  background-color: #19273c;
+  border-color: #344764;
+}
+:root[data-opening-color='dark'] .opening-error p { color: #afbed5; }
+.opening-mark {
+  display: grid;
+  justify-items: center;
+  letter-spacing: .05em;
+  gap: 22px;
+}
+.opening-mark::before {
+  content: '';
+  width: var(--open-size);
+  height: var(--open-size);
+  border-radius: 25%;
+  background: #fff var(--open-icon) center / 75% auto no-repeat;
+  box-shadow: inset 0 0 0 1px #ffffffa6, 0 0 0 1px #2b60970b, 0 4px 10px #2143850d, 0 16px 40px -9px #2169b733;
+}
+.opening-mark::after {
+  content: '';
+  width: 126px;
+  height: 3px;
+  border-radius: 3px;
+  background: linear-gradient(90deg, transparent 30%, var(--open-accent) 46%, var(--open-highlight) 54%, transparent 70%) center / 210% 100% no-repeat var(--open-track);
+}
+.opening-detail {
+  height: 0;
+  position: relative;
+  top: 16px;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 400;
+  color: var(--open-muted);
+}
+.opening-inline {
+  --open-size: 54px;
+  min-height: clamp(140px, 67vh, 680px);
+  min-height: clamp(140px, 67dvh, 680px);
+}
+.opening-inline::before {
+  top: 48%;
+  width: min(100%, 880px);
+  margin: auto;
+  height: clamp(150px, 28vw, 290px);
+  opacity: .22;
+  background: linear-gradient(90deg, transparent, var(--open-accent) 18%, transparent 44% 56%, var(--open-highlight) 82%, transparent);
+}
+.opening-inline .opening-mark { gap: 18px; }
+.opening-inline .opening-mark::after { width: 84px; }
+.panel-app[data-color='dark'] .opening-inline,
+:root[data-opening-color='dark'] .opening-screen {
+  --open-accent: #719cff;
+  --open-highlight: #28d4df;
+  --open-track: #293e5d;
+  --open-muted: #afbed5;
+}
+:root[data-opening-color='dark'] .opening-screen {
+  color: #e3ecfc;
+  background-color: #0e1726;
+  background-image:
+    radial-gradient(ellipse at 50% 36%, #1a3151 0%, transparent 50%),
+    radial-gradient(ellipse at 0 44%, #152b50 0%, transparent 55%),
+    radial-gradient(ellipse at 100% 63%, #0e3441 0%, transparent 50%);
+}
+:root[data-brand='starbucks'] .opening-screen {
+  --open-icon: url('/brand/starbucks/logo.png');
+  --open-accent: #00754a;
+  --open-highlight: #39ac80;
+  --open-track: #ddebe5;
+  background: #f2f7f3;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .opening-mark::after { animation: opening-travel 1.5s ease-in-out infinite alternate; }
+  .opening-detail { animation: opening-detail .18s ease-out .9s backwards; }
+}
+@keyframes opening-travel {
+  from { background-position-x: 87%; }
+  to { background-position-x: 13%; }
+}
+@keyframes opening-detail { from { opacity: 0; } to { opacity: 1; } }
+@media (max-width: 560px) {
+  .opening-screen::before { opacity: .26; height: 34vh; }
+}
+@media (max-height: 360px) {
+  .opening-screen { --open-size: 58px; padding: 14px 8px 38px; }
+  .opening-screen .opening-mark { gap: 12px; }
+  .opening-detail { top: 9px; }
+}

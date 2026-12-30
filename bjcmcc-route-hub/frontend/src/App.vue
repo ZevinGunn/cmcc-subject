@@ -5,12 +5,12 @@
         <div class="brand-block">
           <span class="brand-mark"><RadioTower :size="20" /></span>
           <div>
-            <h1>北京移动页面快捷入口</h1>
+            <h1>{{ catalogType === 'shanxi' ? '山西移动页面快捷入口' : '北京移动页面快捷入口' }}</h1>
             <p v-if="catalog.updatedAt">{{ routes.length }} 个页面 · 更新于 {{ formatDate(catalog.updatedAt) }}</p>
             <p v-else>业务与权益页面查询访问</p>
           </div>
         </div>
-        <div class="header-actions">
+        <div v-if="catalogType !== 'shanxi'" class="header-actions">
           <button class="wechat-button" type="button" @click="openWechatLogin">
             <LogIn :size="18" />
             <span>微信免登录入口</span>
@@ -32,7 +32,8 @@
           @click="switchCatalog(option.value)"
         >
           <BriefcaseBusiness v-if="option.value === 'business'" :size="19" />
-          <Gift v-else :size="19" />
+          <Gift v-else-if="option.value === 'rights'" :size="19" />
+          <RadioTower v-else :size="19" />
           <span>{{ option.label }}</span>
           <strong>{{ option.count }}</strong>
         </button>
@@ -80,7 +81,7 @@
       </div>
       <template v-else>
         <div class="toolbar">
-          <div class="segments" :aria-label="`${catalogLabel}筛选`">
+          <div class="segments" :class="{ 'shanxi-segments': catalogType === 'shanxi' }" :aria-label="`${catalogLabel}筛选`">
             <button
               v-for="option in filterOptions"
               :key="option.value"
@@ -93,7 +94,11 @@
             </button>
           </div>
           <div class="toolbar-meta">
-            <span v-if="query">找到 {{ filteredRoutes.length }} 个页面</span>
+            <select v-if="catalogType === 'shanxi'" v-model="category" aria-label="山西业务分类" class="category-select">
+              <option value="all">全部分类</option>
+              <option v-for="item in catalog.categories" :key="item.value" :value="item.value">{{ item.label }}</option>
+            </select>
+            <span v-if="query || catalogType === 'shanxi'">找到 {{ filteredRoutes.length }} 个页面</span>
             <span v-else>共 {{ groups.length }} 个{{ catalogType === 'business' ? '业务' : '权益' }}分组</span>
             <button type="button" class="text-button" @click="toggleAllGroups">
               {{ allVisibleExpanded ? '收起分组' : '展开分组' }}
@@ -133,23 +138,30 @@
                 <div class="route-main">
                   <div class="route-name-line">
                     <h2>
-                      <span v-for="(part, index) in highlight(catalogType === 'rights' ? route.displayName : route.name || route.displayName)" :key="index" :class="{ highlight: part.match }">{{ part.text }}</span>
+                      <span v-for="(part, index) in highlight(catalogType !== 'business' ? route.displayName : route.name || route.displayName)" :key="index" :class="{ highlight: part.match }">{{ part.text }}</span>
                     </h2>
                     <template v-if="catalogType === 'business'">
                       <span class="type-tag" :class="route.pageType">{{ pageTypeLabel(route.pageType) }}</span>
                       <span v-if="route.requireAuth" class="auth-tag"><LockKeyhole :size="12" />需登录</span>
                       <span v-else class="public-tag"><UnlockKeyhole :size="12" />直接访问</span>
                     </template>
-                    <template v-else>
+                    <template v-else-if="catalogType === 'rights'">
                       <span class="type-tag rights-category">{{ categoryLabel(route.category) }}</span>
                       <span v-if="route.internal" class="internal-tag"><Blocks :size="12" />内部模块</span>
                       <span v-else class="public-tag"><Gift :size="12" />权益页面</span>
+                    </template>
+                    <template v-else>
+                      <span class="type-tag rights-category">{{ route.appLabel }}</span>
+                      <span v-if="route.parameterNames.length" class="auth-tag">需填参数</span>
                     </template>
                   </div>
                   <p
                     v-if="catalogType === 'rights' && route.title && route.name.replace(/^\/+|\/+$/g, '') !== route.path.replace(/^\/+|\/+$/g, '')"
                     class="route-page-name"
                   >{{ route.name }}</p>
+                  <p v-if="catalogType === 'shanxi' && route.name !== route.displayName" class="route-page-name">
+                    <span v-for="(part, index) in highlight(route.name)" :key="index" :class="{ highlight: part.match }">{{ part.text }}</span>
+                  </p>
                   <p class="route-path">
                     <span v-for="(part, index) in highlight(route.path)" :key="index" :class="{ highlight: part.match }">{{ part.text }}</span>
                   </p>
@@ -274,6 +286,22 @@
       </div>
     </Transition>
 
+    <dialog ref="parameterDialog" class="parameter-dialog" aria-labelledby="parameter-title" @close="parameterRoute = null">
+      <form v-if="parameterRoute" @submit.prevent="submitParameters">
+        <div class="parameter-heading">
+          <h2 id="parameter-title">填写页面参数</h2>
+          <button type="button" class="icon-button subtle" aria-label="关闭参数窗口" @click="parameterDialog.close()"><X :size="20" /></button>
+        </div>
+        <p>{{ parameterRoute.displayName }}</p>
+        <label v-for="name in parameterRoute.parameterNames" :key="name">
+          <span>{{ name }}</span>
+          <input v-model="parameterValues[name]" :name="name" required :aria-label="`页面参数 ${name}`" autocomplete="off">
+        </label>
+        <p v-if="parameterError" class="form-error">{{ parameterError }}</p>
+        <button type="submit" class="open-button">{{ parameterAction === 'copy' ? '复制链接' : '打开页面' }}<ExternalLink v-if="parameterAction === 'open'" :size="17" /></button>
+      </form>
+    </dialog>
+
     <Transition name="toast">
       <div v-if="toast" class="toast-message"><CheckCircle2 :size="18" />{{ toast }}</div>
     </Transition>
@@ -281,7 +309,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Blocks, BriefcaseBusiness, Check, CheckCircle2, ChevronDown, CircleAlert, Copy, DatabaseZap,
   ExternalLink, Gift, GitCommitHorizontal, KeyRound, LoaderCircle, LocateFixed, LockKeyhole,
@@ -289,15 +317,24 @@ import {
   Upload, X,
 } from 'lucide-vue-next'
 import { api } from './api'
+import { buildShanxiUrl } from './shanxiLinks'
 
 const WECHAT_LOGIN_URL = 'http://serviceimg.bmcc.com.cn/nwx/weixin/home?state=6nckIbvkoi'
 const emptyCatalog = (catalogType) => ({ catalogType, routes: [], updatedAt: '', activeImportId: '', summary: null })
-const catalogType = ref('business')
-const catalogs = ref({ business: emptyCatalog('business'), rights: emptyCatalog('rights') })
+const initialType = new URLSearchParams(location.search).get('catalog')
+const catalogType = ref(['business', 'rights', 'shanxi'].includes(initialType) ? initialType : 'business')
+const catalogs = ref({ business: emptyCatalog('business'), rights: emptyCatalog('rights'), shanxi: emptyCatalog('shanxi') })
 const catalog = computed(() => catalogs.value[catalogType.value])
-const catalogLabel = computed(() => catalogType.value === 'rights' ? '权益' : '业务')
-const loading = ref(true)
-const loadError = ref('')
+const catalogLabel = computed(() => ({ business: '业务', rights: '权益', shanxi: '山西业务' })[catalogType.value])
+const catalogStates = ref(Object.fromEntries(['business', 'rights', 'shanxi'].map((type) => [type, { loading: true, error: '' }])))
+const loading = computed(() => catalogStates.value[catalogType.value].loading)
+const loadError = computed(() => catalogStates.value[catalogType.value].error)
+const category = ref('all')
+const parameterDialog = ref(null)
+const parameterRoute = ref(null)
+const parameterValues = ref({})
+const parameterAction = ref('open')
+const parameterError = ref('')
 const query = ref('')
 const filter = ref('all')
 const searchFocused = ref(false)
@@ -330,8 +367,9 @@ const favoriteIds = ref(new Set(readArray('route-hub-favorites')))
 const recentIds = ref(readArray('route-hub-recents'))
 const routes = computed(() => catalog.value.routes || [])
 const catalogOptions = computed(() => [
-  { value: 'business', label: '业务', count: catalogs.value.business.routes.length },
-  { value: 'rights', label: '权益', count: catalogs.value.rights.routes.length },
+  { value: 'business', label: '北京业务', count: catalogs.value.business.routes.length },
+  { value: 'rights', label: '北京权益', count: catalogs.value.rights.routes.length },
+  { value: 'shanxi', label: '山西业务', count: catalogs.value.shanxi.routes.length },
 ])
 
 function searchable(route) {
@@ -342,6 +380,8 @@ const queryTokens = computed(() => query.value.trim().toLocaleLowerCase('zh-CN')
 const filteredRoutes = computed(() => {
   const tokens = queryTokens.value
   const values = routes.value.filter((route) => {
+    if (catalogType.value === 'shanxi' && category.value !== 'all' && route.category !== category.value) return false
+    if (['main', 'actask'].includes(filter.value) && route.app !== filter.value) return false
     if (filter.value === 'auth' && !route.requireAuth) return false
     if (filter.value === 'public' && route.requireAuth) return false
     if (filter.value === 'rights-pages' && route.internal) return false
@@ -371,16 +411,21 @@ const filteredRoutes = computed(() => {
 const groups = computed(() => {
   const map = new Map()
   for (const route of filteredRoutes.value) {
-    const label = catalogType.value === 'rights'
+    const label = catalogType.value === 'shanxi' ? route.groupName : catalogType.value === 'rights'
       ? categoryLabel(route.category)
       : route.title || route.name || route.path
-    const key = catalogType.value === 'rights'
+    const key = catalogType.value !== 'business'
       ? `category:${route.category}`
       : route.title ? `title:${route.title}` : `route:${route.id}`
     if (!map.has(key)) map.set(key, { key, label, routes: [] })
     map.get(key).routes.push(route)
   }
-  return [...map.values()]
+  const values = [...map.values()]
+  if (catalogType.value === 'shanxi') {
+    const order = (catalog.value.categories || []).map((item) => `category:${item.value}`)
+    values.sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key))
+  }
+  return values
 })
 
 const visibleGroups = computed(() => groups.value.slice(0, query.value ? groups.value.length : visibleGroupLimit.value))
@@ -391,6 +436,12 @@ const filterOptions = computed(() => {
   const common = [
     { value: 'favorites', label: '收藏', count: [...favoriteIds.value].filter((id) => currentIds.has(id)).length },
     { value: 'recent', label: '最近', count: recentIds.value.filter((id) => currentIds.has(id)).length },
+  ]
+  if (catalogType.value === 'shanxi') return [
+    { value: 'all', label: '全部', count: routes.value.length },
+    { value: 'main', label: '主站业务', count: routes.value.filter((route) => route.app === 'main').length },
+    { value: 'actask', label: '活动任务', count: routes.value.filter((route) => route.app === 'actask').length },
+    ...common,
   ]
   if (catalogType.value === 'rights') {
     return [
@@ -434,6 +485,11 @@ function setFilter(value) {
 function switchCatalog(value) {
   if (value === catalogType.value) return
   catalogType.value = value
+  category.value = 'all'
+  adminOpen.value = false
+  const url = new URL(location.href)
+  url.searchParams.set('catalog', value)
+  history.replaceState(null, '', url)
   query.value = ''
   filter.value = value === 'rights' ? 'rights-pages' : 'all'
   selectedId.value = ''
@@ -441,10 +497,10 @@ function switchCatalog(value) {
   pendingImport.value = null
   expandedGroups.value = new Set()
   nextTick(() => {
-    const initialGroups = value === 'rights' ? groups.value : groups.value.slice(0, 8)
+    const initialGroups = value !== 'business' ? groups.value : groups.value.slice(0, 8)
     expandedGroups.value = new Set(initialGroups.map((group) => group.key))
   })
-  if (adminAuthenticated.value) loadAdminHistory().catch((error) => { adminError.value = error.message })
+  if (adminAuthenticated.value && value !== 'shanxi') loadAdminHistory().catch((error) => { adminError.value = error.message })
 }
 
 function clearSearch() {
@@ -456,6 +512,7 @@ function clearSearch() {
 function resetFilters() {
   query.value = ''
   filter.value = 'all'
+  category.value = 'all'
 }
 
 function moveSelection(step) {
@@ -485,11 +542,32 @@ function rememberRoute(route) {
   localStorage.setItem('route-hub-recents', JSON.stringify(recentIds.value))
 }
 
-function openRoute(route) {
+function requestParameters(route, action) {
+  parameterRoute.value = route
+  parameterAction.value = action
+  parameterValues.value = {}
+  parameterError.value = ''
+  nextTick(() => parameterDialog.value.showModal())
+}
+
+function openRoute(route, resolvedUrl) {
+  if (route.parameterNames?.length && !resolvedUrl) return requestParameters(route, 'open')
   rememberRoute(route)
   const mobile = matchMedia('(max-width: 760px)').matches || /MicroMessenger/i.test(navigator.userAgent)
-  if (mobile) window.location.href = route.url
-  else window.open(route.url, '_blank', 'noopener,noreferrer')
+  if (mobile) window.location.href = resolvedUrl || route.url
+  else window.open(resolvedUrl || route.url, '_blank', 'noopener,noreferrer')
+}
+
+function submitParameters() {
+  try {
+    const route = parameterRoute.value
+    const url = buildShanxiUrl(route, parameterValues.value)
+    if (parameterAction.value === 'copy') copyRoute(route, url)
+    else openRoute(route, url)
+    parameterDialog.value.close()
+  } catch (error) {
+    parameterError.value = error.message
+  }
 }
 
 function openWechatLogin() {
@@ -508,9 +586,10 @@ function toggleFavorite(id) {
   localStorage.setItem('route-hub-favorites', JSON.stringify([...next]))
 }
 
-async function copyRoute(route) {
+async function copyRoute(route, resolvedUrl) {
+  if (route.parameterNames?.length && !resolvedUrl) return requestParameters(route, 'copy')
   try {
-    await navigator.clipboard.writeText(route.url)
+    await navigator.clipboard.writeText(resolvedUrl || route.url)
     copiedId.value = route.id
     showToast('链接已复制')
     setTimeout(() => { if (copiedId.value === route.id) copiedId.value = '' }, 1600)
@@ -557,35 +636,30 @@ function showToast(message) {
 
 async function loadCatalog(type = catalogType.value, showLoading = true) {
   const targetType = typeof type === 'string' ? type : catalogType.value
-  if (showLoading) loading.value = true
-  loadError.value = ''
+  const state = catalogStates.value[targetType]
+  if (showLoading) state.loading = true
+  state.error = ''
   try {
     const data = await api.catalog(targetType)
     catalogs.value = { ...catalogs.value, [targetType]: data }
     if (targetType === catalogType.value) {
-      const initialGroups = targetType === 'rights' ? groups.value : groups.value.slice(0, 8)
+      const initialGroups = targetType !== 'business' ? groups.value : groups.value.slice(0, 8)
       expandedGroups.value = new Set(initialGroups.map((group) => group.key))
     }
   } catch (error) {
-    loadError.value = error.message
+    state.error = error.message
   } finally {
-    if (showLoading) loading.value = false
+    state.loading = false
   }
 }
 
 async function loadCatalogs() {
-  loading.value = true
-  loadError.value = ''
-  try {
-    const [business, rights] = await Promise.all([api.catalog('business'), api.catalog('rights')])
-    catalogs.value = { business, rights }
-    expandedGroups.value = new Set(groups.value.slice(0, 8).map((group) => group.key))
-  } catch (error) {
-    loadError.value = error.message
-  } finally {
-    loading.value = false
-  }
+  await Promise.all(['business', 'rights', 'shanxi'].map((type) => loadCatalog(type)))
 }
+
+watch(catalogType, (type) => {
+  document.title = `${type === 'shanxi' ? '山西' : '北京'}移动页面快捷入口`
+}, { immediate: true })
 
 async function openAdmin() {
   adminOpen.value = true

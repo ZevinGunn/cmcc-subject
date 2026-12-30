@@ -74,8 +74,8 @@
       "healthPath": "/api/health",
       "allowedStatus": [200],
       "dependencies": ["pm2", "shanxi-tunnel"],
-      "capabilities": ["restart", "check", "logs"],
-      "legacyHome": false,
+      "capabilities": ["start", "stop", "restart", "check", "logs"],
+      "legacyHome": true,
       "build": null,
       "test": {
         "cwd": "shanxi-order-local",

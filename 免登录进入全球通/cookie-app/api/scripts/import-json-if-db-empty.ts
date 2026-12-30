@@ -1,17 +1,8 @@
 import 'dotenv/config'
 
 import fs from 'node:fs'
-import path from 'node:path'
-
+import { legacyPaths } from './legacyJson.js'
 import { getPrisma } from '../services/prisma.js'
-
-function resolvePathFromEnv(envKey: string, fallbackRel: string): string {
-  const value = process.env[envKey]?.trim()
-  if (value) {
-    return path.isAbsolute(value) ? value : path.resolve(process.cwd(), value)
-  }
-  return path.resolve(process.cwd(), fallbackRel)
-}
 
 async function main() {
   const prisma = getPrisma()
@@ -21,14 +12,7 @@ async function main() {
     return
   }
 
-  const accountsPath = resolvePathFromEnv(
-    'ACCOUNTS_STORE_PATH',
-    path.join('data', 'cmcc-accounts.json'),
-  )
-  const linksPath = resolvePathFromEnv(
-    'PUBLIC_LINKS_STORE_PATH',
-    path.join('data', 'public-links.json'),
-  )
+  const { accountsPath, linksPath } = legacyPaths(process.env, true)
 
   if (!fs.existsSync(accountsPath) && !fs.existsSync(linksPath)) {
     process.stdout.write('skip import: no legacy json files found\n')

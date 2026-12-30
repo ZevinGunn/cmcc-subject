@@ -1,3 +1,5 @@
+import PanelMessage from '../components/PanelMessage'
+import { useDialogDismiss } from '@/hooks/useDialogDismiss'
 import BrandLogo from '@/components/BrandLogo'
 import {
   ArrowLeft,
@@ -9,7 +11,6 @@ import {
   CircleAlert,
   Gift,
   ListChecks,
-  Loader2,
   MessageCircle,
   PackageCheck,
   PhoneCall,
@@ -47,6 +48,7 @@ import { cn } from '@/lib/utils'
 
 type Props = {
   publicMode?: boolean
+  pendingAccounts?: boolean
   accounts?: GlobalTelecomAccount[]
 }
 
@@ -274,19 +276,8 @@ function DetailDialog({ title, meta, onClose, children }: {
 }) {
   const closeRef = useRef<HTMLButtonElement>(null)
 
-  useEffect(() => {
-    const previousOverflow = document.body.style.overflow
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    document.body.style.overflow = 'hidden'
-    document.addEventListener('keydown', onKeyDown)
-    closeRef.current?.focus()
-    return () => {
-      document.body.style.overflow = previousOverflow
-      document.removeEventListener('keydown', onKeyDown)
-    }
-  }, [onClose])
+  useDialogDismiss(onClose)
+  useEffect(() => { closeRef.current?.focus() }, [onClose])
 
   if (typeof document === 'undefined') return null
   return createPortal(
@@ -307,7 +298,7 @@ function DetailDialog({ title, meta, onClose, children }: {
   )
 }
 
-function GlobalTelecomPageContent({ publicMode = false, accounts: suppliedAccounts }: Props) {
+function GlobalTelecomPageContent({ publicMode = false, pendingAccounts = false, accounts: suppliedAccounts }: Props) {
   const [searchParams] = useSearchParams()
   const publicLinkId = searchParams.get('publicLinkId') || searchParams.get('link') || ''
   const requestedAccountId = searchParams.get('accountId') || ''
@@ -372,6 +363,7 @@ function GlobalTelecomPageContent({ publicMode = false, accounts: suppliedAccoun
         setError('所选账号不在当前可查询列表中，请返回账号页面刷新或重新登录该账号')
       }
     }
+    if (pendingAccounts) return
     if (suppliedAccounts) {
       applyAccounts(suppliedAccounts)
       setLoadingAccounts(false)
@@ -387,7 +379,7 @@ function GlobalTelecomPageContent({ publicMode = false, accounts: suppliedAccoun
       .catch((reason) => alive && setError(errorMessage(reason)))
       .finally(() => alive && setLoadingAccounts(false))
     return () => { alive = false }
-  }, [publicLinkId, publicMode, requestedAccountId, suppliedAccounts])
+  }, [publicLinkId, publicMode, requestedAccountId, suppliedAccounts, pendingAccounts])
 
   const refresh = useCallback(async (silent = false) => {
     if (!accountId) return
@@ -585,6 +577,7 @@ function GlobalTelecomPageContent({ publicMode = false, accounts: suppliedAccoun
     }
   }
 
+  const waitingForAccounts = pendingAccounts || loadingAccounts || (!!suppliedAccounts?.length && !accounts.length)
   const backHref = getGlobalTelecomBackHref(
     publicMode,
     typeof window === 'undefined' ? '' : window.location.pathname,
@@ -604,10 +597,10 @@ function GlobalTelecomPageContent({ publicMode = false, accounts: suppliedAccoun
             <select
               aria-label="查询账号"
               value={accountId}
-              disabled={busy || loadingAccounts || accounts.length === 0}
+              disabled={busy || waitingForAccounts || accounts.length === 0}
               onChange={(event) => setAccountId(event.target.value)}
               className="h-9 min-w-0 flex-1 rounded-md border border-zinc-300 bg-white px-3 text-sm outline-none focus:border-emerald-600 sm:w-56">
-              {!accountId ? <option value="">{accounts.length ? '请选择查询账号' : '暂无可查询账号'}</option> : null}
+              {!accountId ? <option value="">{waitingForAccounts || accounts.length ? '请选择查询账号' : '暂无可查询账号'}</option> : null}
               {accounts.map((account) => <option key={account.id} value={account.id}>{formatGlobalTelecomAccountOption(account)}</option>)}
             </select>
             <label className="hidden items-center gap-2 rounded-md border border-zinc-300 bg-white px-2 sm:flex">
@@ -620,47 +613,48 @@ function GlobalTelecomPageContent({ publicMode = false, accounts: suppliedAccoun
           </div>
         </div>
 
-        {error ? <div className="flex items-start gap-2 rounded-md border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"><CircleAlert className="mt-0.5 h-4 w-4 shrink-0" /><span className="min-w-0 flex-1 break-words">{error}</span><button type="button" onClick={() => setError('')} aria-label="关闭错误" className="text-rose-500">×</button></div> : null}
-        {notice ? <div className="fixed bottom-5 left-1/2 z-[80] flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2 rounded-md bg-zinc-950 px-4 py-3 text-sm text-white shadow-xl"><Check className="h-4 w-4 shrink-0 text-emerald-400" /><span className="break-words">{notice}</span></div> : null}
+        <PanelMessage type="error" text={error} />
+        <PanelMessage type="success" text={notice} />
 
-        {loading && !overview ? (
-          <div className="grid min-h-[420px] place-items-center border-y border-zinc-200 bg-white"><div className="text-center"><Loader2 className="mx-auto h-6 w-6 animate-spin text-emerald-700" /><p className="mt-3 text-sm text-zinc-500">正在同步全球通信息</p></div></div>
-        ) : !accountId && !loadingAccounts ? (
-          <div className="grid min-h-[320px] place-items-center border-y border-zinc-200 bg-white px-4 text-center text-sm text-zinc-500">{accounts.length ? '请选择要查询的账号' : '当前没有可查询的账号'}</div>
-        ) : overview ? (
+        {!accountId && !waitingForAccounts && !accounts.length && !error ? (
+          <div className="border-y border-zinc-200 bg-white px-4 py-8 text-center text-sm text-zinc-500">当前没有可查询的账号</div>
+        ) : (
           <>
-            <section className="overflow-hidden rounded-md border border-zinc-200 bg-white">
+            <section aria-busy={waitingForAccounts || loading} className="overflow-hidden rounded-md border border-zinc-200 bg-white">
               <div className="grid lg:grid-cols-[minmax(280px,0.9fr)_minmax(0,2.1fr)]">
                 <div className="border-b border-[#c9d8e8] bg-[#e8f1fb] px-4 py-4 text-[#17324d] lg:border-b-0 lg:border-r">
                   <div className="flex items-start gap-3">
                     <span className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-[#cddff2] text-[#315f91]"><BadgeCheck className="h-5 w-5" /></span>
                     <div className="min-w-0 flex-1">
                       <p className="text-[11px] text-[#607d9d]">当前全球通等级</p>
-                      <strong className="mt-0.5 block break-words text-lg">{overview.identity.levelName || '待查询'}</strong>
-                      <p className="mt-1 truncate text-xs text-[#607d9d]">{overview.identity.province || '--'} · {overview.identity.phoneMasked || selectedAccount?.phoneMasked || '--'}</p>
+                      <strong className="mt-0.5 block break-words text-lg">{overview?.identity.levelName || '—'}</strong>
+                      <p className="mt-1 truncate text-xs text-[#607d9d]">{overview?.identity.province || '--'} · {overview?.identity.phoneMasked || selectedAccount?.phoneMasked || '--'}</p>
                     </div>
                   </div>
                   <dl className="mt-3 grid grid-cols-2 gap-3 border-t border-[#c9d8e8] pt-3 text-xs">
-                    <div><dt className="text-[#607d9d]">网龄</dt><dd className="mt-0.5 font-semibold">{overview.identity.netAge || '--'}</dd></div>
-                    <div><dt className="text-[#607d9d]">入网日期</dt><dd className="mt-0.5 font-semibold">{formatJoinDate(overview.identity.joinedAt)}</dd></div>
+                    <div><dt className="text-[#607d9d]">网龄</dt><dd className="mt-0.5 font-semibold">{overview?.identity.netAge || '--'}</dd></div>
+                    <div><dt className="text-[#607d9d]">入网日期</dt><dd className="mt-0.5 font-semibold">{formatJoinDate(overview?.identity.joinedAt)}</dd></div>
                   </dl>
                 </div>
                 <div className="grid grid-cols-2 divide-x divide-y divide-zinc-200 sm:grid-cols-4 sm:divide-y-0">
                   {[
-                    { label: '星动日可领', value: overview.xdr.availableCount, note: '当月剩余', icon: Gift, tone: 'text-rose-600' },
-                    { label: '已领权益', value: overview.xdr.claimedProductIds.length, note: '当月累计', icon: PackageCheck, tone: 'text-blue-600' },
-                    { label: '签到进度', value: `${completedSignDays}/${overview.sign.days.length || 7}`, note: `可补签 ${overview.sign.reSignRemaining} 次`, icon: CalendarCheck2, tone: 'text-emerald-600' },
-                    { label: '盲盒机会', value: overview.blindBox.drawRemaining, note: `共 ${overview.blindBox.drawTotal} 次`, icon: Sparkles, tone: 'text-amber-600' },
+                    { label: '星动日可领', value: overview?.xdr.availableCount ?? '—', note: '当月剩余', icon: Gift, tone: 'text-rose-600' },
+                    { label: '已领权益', value: overview?.xdr.claimedProductIds.length ?? '—', note: '当月累计', icon: PackageCheck, tone: 'text-blue-600' },
+                    { label: '签到进度', value: overview ? `${completedSignDays}/${overview.sign.days.length || 7}` : '—', note: overview ? `可补签 ${overview.sign.reSignRemaining} 次` : '', icon: CalendarCheck2, tone: 'text-emerald-600' },
+                    { label: '盲盒机会', value: overview?.blindBox.drawRemaining ?? '—', note: overview ? `共 ${overview.blindBox.drawTotal} 次` : '', icon: Sparkles, tone: 'text-amber-600' },
                   ].map((item) => { const Icon = item.icon; return <div key={item.label} className="min-w-0 px-3 py-3.5 sm:px-4"><div className="flex items-center gap-2 text-xs text-zinc-500"><Icon className={cn('h-4 w-4 shrink-0', item.tone)} /><span className="truncate">{item.label}</span></div><strong className="mt-1.5 block text-xl text-zinc-950">{item.value}</strong><span className="mt-0.5 block truncate text-[11px] text-zinc-400">{item.note}</span></div> })}
                 </div>
               </div>
               <div className="flex min-h-10 items-center gap-3 border-t border-zinc-200 bg-zinc-50/70 px-4 py-2">
                 <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-zinc-600"><WalletCards className="h-3.5 w-3.5" />当月已领</span>
-                <span className="min-w-0 flex-1 truncate text-xs text-zinc-700">{claimedNames.length > 0 ? claimedNames.slice(0, 2).join('、') : '暂无已领取奖品'}</span>
+                <span className="min-w-0 flex-1 truncate text-xs text-zinc-700">{claimedNames.length > 0 ? claimedNames.slice(0, 2).join('、') : overview ? '暂无已领取奖品' : '—'}</span>
                 {claimedNames.length > 0 ? <DetailButton label={`查看 ${claimedNames.length} 项`} onClick={() => setDetailView({ kind: 'claimed' })} /> : null}
               </div>
             </section>
 
+          </>
+        )}
+        {overview && <>
             <div className="grid gap-3">
               <section className="overflow-hidden rounded-md border border-zinc-200 bg-white">
                 <SectionHeader
@@ -758,8 +752,7 @@ function GlobalTelecomPageContent({ publicMode = false, accounts: suppliedAccoun
                 {overview.manager?.available ? <div className="p-4"><div className="flex items-center gap-3"><span className="grid h-10 w-10 shrink-0 place-items-center rounded-md bg-blue-50 text-blue-700"><UserRoundCheck className="h-5 w-5" /></span><div className="min-w-0"><strong className="block truncate text-sm text-zinc-950">{overview.manager.name || overview.manager.nickname || '专属客户经理'}</strong><span className="mt-0.5 block truncate text-xs text-zinc-500">{overview.manager.staffLevel || '专属客户经理'} · {overview.manager.cityName || '--'}</span></div></div><div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2"><button type="button" disabled={openingCustomerService} onClick={() => void openCustomerService()} className="inline-flex h-9 items-center justify-center gap-2 rounded-md bg-blue-600 px-3 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-zinc-200 disabled:text-zinc-500"><MessageCircle className="h-3.5 w-3.5" />{openingCustomerService ? '正在连接' : '全球通专属客服'}</button>{overview.manager.serviceNumber && overview.manager.serviceNumber !== '0' ? <a href={`tel:${overview.manager.serviceNumber}`} className="inline-flex h-9 items-center justify-center gap-2 rounded-md border border-blue-200 bg-blue-50 px-3 text-xs font-semibold text-blue-700 hover:bg-blue-100"><PhoneCall className="h-3.5 w-3.5" />联系客户经理</a> : null}</div></div> : <div className="grid min-h-32 place-items-center px-4 text-center"><div><UserRoundCheck className="mx-auto h-5 w-5 text-zinc-300" /><p className="mt-2 text-sm text-zinc-500">暂无专属客户经理信息</p></div></div>}
               </section>
             </div>
-          </>
-        ) : null}
+        </>}
       </div>
 
       <V2ConfirmDialog

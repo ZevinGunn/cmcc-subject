@@ -1,5 +1,4 @@
 import json
-import os
 import threading
 import unittest
 import urllib.request
@@ -7,15 +6,16 @@ from http.server import ThreadingHTTPServer
 
 import server
 
-
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tests.fixtures import mock_root
 
 
 class ServerApiTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        server.Handler.client = server.UpstreamClient(ROOT, live=False)
+        cls.addClassCleanup(setattr, server.Handler, "client", server.Handler.client)
+        server.Handler.client = server.UpstreamClient(mock_root(cls.addClassCleanup), live=False)
         cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        cls.http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         cls.port = cls.httpd.server_address[1]
         cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
         cls.thread.start()
@@ -23,6 +23,7 @@ class ServerApiTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.httpd.shutdown()
+        cls.httpd.server_close()
         cls.thread.join(timeout=2)
 
     def post(self, path, payload=None):
@@ -33,11 +34,11 @@ class ServerApiTest(unittest.TestCase):
             headers={"Content-Type": "application/json;charset=UTF-8"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with self.http.open(req, timeout=5) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
     def test_status_and_mock_home(self):
-        with urllib.request.urlopen("http://127.0.0.1:%s/api/status" % self.port, timeout=5) as resp:
+        with self.http.open("http://127.0.0.1:%s/api/status" % self.port, timeout=5) as resp:
             status = json.loads(resp.read().decode("utf-8"))
         self.assertEqual(status["mode"], "mock")
 

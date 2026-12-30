@@ -1,154 +1,89 @@
 import { useEffect, useState } from 'react'
-import { AlertTriangle, Loader2, X } from 'lucide-react'
-import type { CreateTaskScheduleInput, V2TaskType } from '../lib/types'
+import { Alert, Button, Form, Input, Modal, Select, TimePicker } from 'antd'
+import dayjs from 'dayjs'
+import { scheduleNeedsSspid } from '../../../shared/taskSchedule'
+import { getTaskTypeLabel } from '../lib/accountHealth'
+import type { CreateTaskScheduleInput, V2Schedule, V2TaskType } from '../lib/types'
 
 const ACTIONS: Array<{ value: V2TaskType; label: string }> = [
   { value: 'global_telecom_daily', label: '全球通每日签到+补签+抽奖' },
-  { value: 'refresh_and_sign', label: '刷新 + 签到 + 拼图' },
+  { value: 'refresh_and_sign', label: '刷新 + 签到' },
   { value: 'ck_maintenance', label: 'CK 自动维护' },
-  { value: 'wed_recharge', label: '周三拼图' },
   { value: 'query_info', label: '同步账号资料' },
   { value: 'cmcc_auto_checkin', label: '移动活动自动化（默认 dry-run）' },
 ]
 
 type Props = {
   open: boolean
+  editing?: V2Schedule
   loading?: boolean
   error?: string
   onClose: () => void
   onSubmit: (input: CreateTaskScheduleInput) => void
 }
 
-export default function V2ScheduleDialog({
-  open,
-  loading,
-  error,
-  onClose,
-  onSubmit,
-}: Props) {
-  const [name, setName] = useState('每日刷新签到')
+export default function V2ScheduleDialog({ open, editing, loading, error, onClose, onSubmit }: Props) {
+  const [name, setName] = useState('')
   const [action, setAction] = useState<V2TaskType>('refresh_and_sign')
-  const [time, setTime] = useState('09:00')
+  const [times, setTimes] = useState(['09:00'])
   const [sspid, setSspid] = useState('')
-
   useEffect(() => {
-    if (!open) return
-    setName('每日刷新签到')
-    setAction('refresh_and_sign')
-    setTime('09:00')
-    setSspid('')
-  }, [open])
+    if (open) {
+      setName(editing?.name ?? '每日刷新签到')
+      setAction(editing?.action ?? 'refresh_and_sign')
+      setTimes(editing?.times.length ? editing.times : ['09:00'])
+      setSspid(editing?.sspid || '')
+    }
+  }, [open, editing])
 
-  if (!open) return null
+  const repeated = new Set(times).size !== times.length
+  const requiresId = scheduleNeedsSspid(action)
+  const invalid = !name.trim() || repeated || times.some(t => !t) || (requiresId && !sspid.trim())
+  const timezone = editing?.timezone && editing.timezone !== 'Asia/Shanghai' ? editing.timezone : '北京时间'
+  function submit() {
+    if (loading || invalid) return
+    const common = { name: name.trim(), times: times.slice().sort() }
+    if (editing) {
+      // 编辑只更新可见字段，保留任务类型、原时区、启停和参与范围。
+      const changed = sspid.trim() !== (editing.sspid || '').trim()
+      onSubmit({ ...common, ...(changed ? { sspid: sspid.trim() } : {}) })
+    } else {
+      onSubmit({ ...common, action, sspid: sspid.trim() || undefined, enabled: true, timezone: 'Asia/Shanghai' })
+    }
+  }
 
-  return (
-    <div className="fixed inset-0 z-[60] flex items-end justify-center sm:items-center sm:p-4">
-      <button
-        type="button"
-        aria-label="关闭新建计划"
-        onClick={onClose}
-        disabled={loading}
-        className="absolute inset-0 bg-black/40"
-      />
-      <section
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="v2-schedule-title"
-        className="relative max-h-[100dvh] w-full overflow-y-auto rounded-t-md border border-zinc-200 bg-white shadow-2xl sm:max-h-[calc(100dvh-2rem)] sm:max-w-lg sm:rounded-md">
-        <header className="flex items-start border-b border-zinc-200 px-4 py-4 sm:px-5">
-          <div className="min-w-0 flex-1">
-            <h2 id="v2-schedule-title" className="text-base font-semibold text-zinc-950">
-              新建自动化计划
-            </h2>
-            <p className="mt-1 text-sm text-zinc-500">北京时间</p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={loading}
-            aria-label="关闭新建计划"
-            className="grid h-9 w-9 place-items-center rounded-md text-zinc-500 hover:bg-zinc-100">
-            <X className="h-4 w-4" />
-          </button>
-        </header>
-
-        <div className="grid gap-4 px-4 py-5 sm:grid-cols-2 sm:px-5">
-          <label className="space-y-1.5 sm:col-span-2">
-            <span className="text-sm font-medium text-zinc-800">计划名称</span>
-            <input
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              className="h-10 w-full rounded-md border border-zinc-300 px-3 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100"
-            />
-          </label>
-          <label className="space-y-1.5">
-            <span className="text-sm font-medium text-zinc-800">任务</span>
-            <select
-              value={action}
-              onChange={(event) => setAction(event.target.value as V2TaskType)}
-              className="h-10 w-full rounded-md border border-zinc-300 bg-white px-3 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100">
-              {ACTIONS.map((item) => (
-                <option key={item.value} value={item.value}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="space-y-1.5">
-            <span className="text-sm font-medium text-zinc-800">每天执行时间</span>
-            <input
-              type="time"
-              value={time}
-              onChange={(event) => setTime(event.target.value)}
-              className="h-10 w-full rounded-md border border-zinc-300 px-3 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100"
-            />
-          </label>
-          {action === 'refresh_and_sign' || action === 'wed_recharge' || action === 'cmcc_auto_checkin' ? (
-            <label className="space-y-1.5 sm:col-span-2">
-              <span className="text-sm font-medium text-zinc-800">SSPID</span>
-              <input
-                value={sspid}
-                onChange={(event) => setSspid(event.target.value)}
-                placeholder={action === 'cmcc_auto_checkin' ? '可留空；或填 JSON 配置活动模块' : '签到类计划需要填写'}
-                className="h-10 w-full rounded-md border border-zinc-300 px-3 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100"
-              />
-            </label>
-          ) : null}
-          {error ? (
-            <div className="flex items-start gap-2 border-l-4 border-rose-500 bg-rose-50 px-3 py-3 text-sm text-rose-800 sm:col-span-2">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-              {error}
-            </div>
-          ) : null}
-        </div>
-
-        <footer className="flex justify-end gap-2 border-t border-zinc-200 px-4 py-3 sm:px-5">
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={loading}
-            className="h-9 rounded-md border border-zinc-200 px-3 text-sm font-medium text-zinc-700 hover:bg-zinc-50">
-            取消
-          </button>
-          <button
-            type="button"
-            disabled={loading || !name.trim() || !time}
-            onClick={() =>
-              onSubmit({
-                name: name.trim(),
-                times: [time],
-                action,
-                sspid: sspid.trim() || undefined,
-                enabled: true,
-                timezone: 'Asia/Shanghai',
-              })
-            }
-            className="inline-flex h-9 items-center gap-2 rounded-md bg-zinc-950 px-3 text-sm font-medium text-white hover:bg-zinc-800 disabled:opacity-50">
-            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-            {loading ? '创建中' : '创建计划'}
-          </button>
-        </footer>
-      </section>
-    </div>
-  )
+  return <Modal open={open} title={editing ? '编辑自动化计划' : '新建自动化计划'} centered width={480}
+    styles={{ body: { maxHeight: '65dvh', overflowY: 'auto', paddingInline: 3 } }}
+    confirmLoading={loading} okText={editing ? '保存修改' : '创建计划'} cancelText="取消"
+    closable={!loading} keyboard={!loading} mask={{ closable: !loading }} cancelButtonProps={{ disabled: loading }}
+    okButtonProps={{ disabled: invalid }} onCancel={onClose} onOk={submit}>
+    <Form layout="vertical" className="pt-4">
+      <Form.Item label="计划名称">
+        <Input aria-label="计划名称" value={name} onChange={event => setName(event.target.value)} disabled={loading} />
+      </Form.Item>
+      <Form.Item label="任务">
+        {editing ? <span>{getTaskTypeLabel(editing.action) || editing.action}</span> :
+          <Select aria-label="计划任务" value={action} options={ACTIONS}
+            onChange={value => { setAction(value); setSspid('') }} disabled={loading} />}
+      </Form.Item>
+      <Form.Item label={`每天执行时间（${timezone}，按分钟）`} validateStatus={repeated ? 'error' : undefined}
+        help={repeated ? '请删除或调整重复的时间' : undefined}>
+        {times.map((time, i) => <div key={i} className="mb-2 flex items-center gap-2">
+          <TimePicker aria-label={i === 0 ? '每天执行时间' : '每天执行时间 ' + (i + 1)} format="HH:mm"
+            value={time ? dayjs('2000-01-01T' + time) : null} placeholder="选择时间"
+            onChange={next => setTimes(prev => prev.map((t, j) => i === j ? next?.format('HH:mm') || '' : t))}
+            allowClear={false} inputReadOnly disabled={loading} style={{ width: '100%', minWidth: 0 }} />
+          {times.length > 1 && <Button type="text" disabled={loading} aria-label={'移除时间 ' + (i + 1)}
+            onClick={() => setTimes(prev => prev.filter((_, j) => j !== i))}>移除</Button>}
+        </div>)}
+        <Button type="link" style={{ paddingInline: 0 }} disabled={loading || times.includes('')}
+          onClick={() => setTimes(prev => [...prev, ''])}>添加时间</Button>
+      </Form.Item>
+      {(requiresId || action === 'cmcc_auto_checkin') && <Form.Item label="SSPID" required={requiresId}>
+        <Input aria-label="SSPID" value={sspid} onChange={event => setSspid(event.target.value)}
+          placeholder={requiresId ? '该计划需要填写 SSPID' : '可留空，或填写 JSON 活动配置'} disabled={loading} />
+      </Form.Item>}
+      {error && <Alert type="error" showIcon title={error} />}
+    </Form>
+  </Modal>
 }

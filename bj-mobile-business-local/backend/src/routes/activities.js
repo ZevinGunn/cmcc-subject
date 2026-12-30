@@ -1,7 +1,8 @@
 import { Router } from 'express'
 import { getActivity, listActivities, publicActivity } from '../services/activityConfigService.js'
 import { checkActivity, previewActivity, subscribeActivity } from '../services/activityService.js'
-import { getSession, publicSession, saveSessions } from '../services/sessionStore.js'
+import { requireSession } from './portalSession.js'
+import { publicSession, saveSessions } from '../services/sessionStore.js'
 import { fail, ok } from '../utils/response.js'
 
 const router = Router()
@@ -10,19 +11,6 @@ function requireActivity(req, res) {
   const activity = getActivity(req.params.id)
   if (!activity) fail(res, 404, '活动配置不存在或未启用', 'ACTIVITY_NOT_FOUND')
   return activity
-}
-
-function requireSession(req, res) {
-  const session = getSession(req.body?.sessionId || req.query?.sessionId)
-  if (!session) {
-    fail(res, 200, '登录会话不存在或已过期，请重新登录', 'SESSION_NOT_FOUND')
-    return null
-  }
-  if (!session.accessToken) {
-    fail(res, 200, '当前会话未完成门户登录，请重新登录', 'NOT_LOGGED_IN')
-    return null
-  }
-  return session
 }
 
 router.get('/', (_req, res) => ok(res, { activities: listActivities().map(publicActivity) }))

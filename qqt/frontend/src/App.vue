@@ -32,6 +32,7 @@ const currentPath = computed(() => route.path);
 const tabs = [
   { path: "/wap", label: "移动版" },
   { path: "/desktop", label: "桌面版" },
+  { path: "/lounge", label: "休息室" },
 ];
 
 function isActive(path: string) {

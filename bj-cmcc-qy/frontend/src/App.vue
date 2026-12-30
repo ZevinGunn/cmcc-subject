@@ -918,6 +918,7 @@
 </template>
 
 <script setup>
+import { compactPayload } from "../../shared/payload.js";
 import JSZip from "jszip";
 import QRCode from "qrcode";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
@@ -944,6 +945,28 @@ const PAGE_STATE_KEY = "bmcc_page_state_v1";
 const CUSTOM_OFFER_ORDERS_KEY = "bmcc_custom_offer_orders_v1";
 const UNIVERSAL_CERTIFICATE_ID = "1387830401690525697";
 const KNOWN_OFFER_ORDERS = [
+  { offerId: "111002072649", name: "Plus会员18元档连续包月（普通版）" },
+  { offerId: "111002072650", name: "Plus会员18元档连续包月（全球通版）" },
+  { offerId: "111004274240", name: "Plus会员趣享版19.9元连续包月（普通版）" },
+  { offerId: "111004274241", name: "Plus会员趣享版19.9元连续包月（全球通版）" },
+  { offerId: "111602000601", name: "Plus会员38元档连续包月（普通版）" },
+  { offerId: "111602000602", name: "Plus会员38元档连续包月（全球通版）" },
+  { offerId: "111004274617", name: "Plus会员58元档连续包月（普通版）" },
+  { offerId: "111004274618", name: "Plus会员58元档连续包月（全球通版）" },
+  { offerId: "111004274619", name: "Plus会员88元档连续包月（普通版）" },
+  { offerId: "111004274620", name: "Plus会员88元档连续包月（全球通版）" },
+  { offerId: "111004274621", name: "Plus会员128元档连续包月（普通版）" },
+  { offerId: "111004274622", name: "Plus会员128元档连续包月（全球通版）" },
+  { offerId: "111004274623", name: "Plus会员158元档连续包月（普通版）" },
+  { offerId: "111004274624", name: "Plus会员158元档连续包月（全球通版）" },
+  { offerId: "111004274625", name: "Plus会员198元档连续包月（普通版）" },
+  { offerId: "111004274626", name: "Plus会员198元档连续包月（全球通版）" },
+  { offerId: "111004274627", name: "Plus会员298元档连续包月（普通版）" },
+  { offerId: "111004274628", name: "Plus会员298元档连续包月（全球通版）" },
+  { offerId: "111004274629", name: "Plus会员398元档连续包月（普通版）" },
+  { offerId: "111004274630", name: "Plus会员398元档连续包月（全球通版）" },
+  { offerId: "111004274631", name: "Plus会员598元档连续包月（普通版）" },
+  { offerId: "111004274632", name: "Plus会员598元档连续包月（全球通版）" },
   { offerId: "111602016645", name: "黄金会员5元档（北京）" },
   { offerId: "111602008211", name: "权益超市黄金会员（集团）" },
   { offerId: "111602018011", name: "01元秒杀黄金会员5元档" },
@@ -980,7 +1003,6 @@ const KNOWN_OFFER_ORDERS = [
   { offerId: "111603011911", name: "Plus会员18元档12个月合约方案2021版(全球通)" },
   { offerId: "111603012243", name: "Plus会员38元档12个月合约方案2021版" },
   { offerId: "111603012244", name: "Plus会员38元档12个月合约方案2021版（全球通版）" },
-  { offerId: "111002072649", name: "Plus会员（18元档）" },
 { offerId: "111603000603", name: "Plus会员（18元档）承诺低消合约方案（128及以上）" },
 { offerId: "111603000601", name: "Plus会员（18元档）承诺低消合约方案（398及以上）" },
 { offerId: "111603000605", name: "Plus会员（18元档）承诺低消合约方案（58及以上）" },
@@ -2554,14 +2576,6 @@ async function submitQuickExchange() {
   await wrap(
     () => endpoints.quickRightExchange(payload),
     "权益兑换请求已提交"
-  );
-}
-
-function compactPayload(payload = {}) {
-  return Object.fromEntries(
-    Object.entries(payload)
-      .map(([key, value]) => [key, typeof value === "string" ? value.trim() : value])
-      .filter(([, value]) => value !== "" && value != null)
   );
 }
 

@@ -1,5 +1,8 @@
+import type { DetailedApiResponse as ApiResp } from '../../shared/apiResponse.js'
 import crypto from 'node:crypto'
 import { Router, type Request, type Response } from 'express'
+import { fail } from './routeError.js'
+import { findLinkedAccount, orderAccess, type AccountAccess } from './accountAccess.js'
 import { getAccountById } from '../services/accountsStore.js'
 import {
   assertBmccActivityOrderSessionAccess,
@@ -27,16 +30,9 @@ import {
   listStoredBmccActivityConfigs,
   updateStoredBmccActivityConfig,
 } from '../services/bmccActivityConfigs.js'
-import { isAdminRequest } from '../services/serviceLoginGuard.js'
-import { findCurrentUser, listUserAccountSummaries } from '../services/userAuthStore.js'
 
 const router = Router()
 
-type ApiResp<T> =
-  | { ok: true; data: T; requestId: string }
-  | { ok: false; message: string; errorCode: string; requestId: string }
-
-type OrderAccess = { ownerKey: string; isAdmin: boolean; userId?: string }
 type OrderTarget = { accountId?: string; phone: string }
 
 const builtinConfigs = BMCC_ACTIVITY_PRESETS.map((config) => ({
@@ -46,13 +42,9 @@ const builtinConfigs = BMCC_ACTIVITY_PRESETS.map((config) => ({
   editable: false,
 }))
 
-function fail(res: Response, status: number, message: string, requestId: string, errorCode: string): void {
-  res.status(status).json({ ok: false, message, errorCode, requestId })
-}
-
 function handleError(res: Response, error: unknown, requestId: string): void {
   if (error instanceof BmccActivityOrderError) {
-    fail(res, error.status, error.message, requestId, error.code)
+    fail(res, error.status, error.message, requestId, error.code, error.response)
     return
   }
   fail(res, 500, '服务端异常', requestId, 'SERVER_ERROR')
@@ -67,27 +59,13 @@ function isUniqueViolation(error: unknown): boolean {
   return false
 }
 
-async function resolveAccess(req: Request, res: Response, requestId: string): Promise<OrderAccess | null> {
-  if (isAdminRequest(req)) return { ownerKey: 'admin', isAdmin: true }
-  const user = await findCurrentUser(req)
-  if (!user) {
-    fail(res, 401, '请先登录账号中心', requestId, 'UNAUTHENTICATED')
-    return null
-  }
-  if (!user.permissions.businessOrder) {
-    fail(res, 403, '当前用户未开启业务订购权限', requestId, 'BUSINESS_ORDER_FORBIDDEN')
-    return null
-  }
-  return { ownerKey: `user:${user.id}`, isAdmin: false, userId: user.id }
-}
-
 async function requireSessionAccess(
   req: Request,
   res: Response,
   requestId: string,
   sessionId: string,
-): Promise<OrderAccess | null> {
-  const access = await resolveAccess(req, res, requestId)
+): Promise<AccountAccess | null> {
+  const access = await orderAccess.resolve(req, res, requestId)
   if (!access) return null
   assertBmccActivityOrderSessionAccess(sessionId, access.ownerKey)
   return access
@@ -97,18 +75,15 @@ async function resolveOrderTarget(
   req: Request,
   res: Response,
   requestId: string,
-  access: OrderAccess,
+  access: AccountAccess,
   requireAccount = false,
 ): Promise<OrderTarget | null> {
   const accountId = String(req.body?.accountId || '').trim()
   let phone = String(req.body?.phone || '').trim()
   if (accountId) {
-    if (!access.isAdmin) {
-      const accounts = await listUserAccountSummaries(String(access.userId))
-      if (!accounts.some((account) => account.id === accountId)) {
-        fail(res, 403, '只能为当前用户关联账号办理业务', requestId, 'ACCOUNT_FORBIDDEN')
-        return null
-      }
+    if (!access.isAdmin && !(await findLinkedAccount(String(access.userId), accountId))) {
+      fail(res, 403, '只能为当前用户关联账号办理业务', requestId, 'ACCOUNT_FORBIDDEN')
+      return null
     }
     const account = await getAccountById(accountId)
     if (!account || account.disabledAt) {
@@ -126,7 +101,7 @@ async function resolveOrderTarget(
 router.get('/presets', async (req: Request, res: Response<ApiResp<unknown>>) => {
   const requestId = crypto.randomUUID()
   try {
-    const access = await resolveAccess(req, res, requestId)
+    const access = await orderAccess.resolve(req, res, requestId)
     if (!access) return
     const stored = await listStoredBmccActivityConfigs()
     res.json({
@@ -148,7 +123,7 @@ router.get('/presets', async (req: Request, res: Response<ApiResp<unknown>>) => 
 router.post('/configs', async (req: Request, res: Response<ApiResp<unknown>>) => {
   const requestId = crypto.randomUUID()
   try {
-    const access = await resolveAccess(req, res, requestId)
+    const access = await orderAccess.resolve(req, res, requestId)
     if (!access) return
     if (!access.isAdmin) return fail(res, 403, '仅管理员可以新增活动配置', requestId, 'ADMIN_REQUIRED')
     const config = resolveBmccActivityConfig(req.body && typeof req.body === 'object' ? req.body : {})
@@ -169,7 +144,7 @@ router.post('/configs', async (req: Request, res: Response<ApiResp<unknown>>) =>
 router.put('/configs/:id', async (req: Request, res: Response<ApiResp<unknown>>) => {
   const requestId = crypto.randomUUID()
   try {
-    const access = await resolveAccess(req, res, requestId)
+    const access = await orderAccess.resolve(req, res, requestId)
     if (!access) return
     if (!access.isAdmin) return fail(res, 403, '仅管理员可以编辑活动配置', requestId, 'ADMIN_REQUIRED')
     const id = String(req.params.id || '').trim()
@@ -195,7 +170,7 @@ router.put('/configs/:id', async (req: Request, res: Response<ApiResp<unknown>>)
 router.post('/sessions', async (req: Request, res: Response<ApiResp<unknown>>) => {
   const requestId = crypto.randomUUID()
   try {
-    const access = await resolveAccess(req, res, requestId)
+    const access = await orderAccess.resolve(req, res, requestId)
     if (!access) return
     const target = await resolveOrderTarget(req, res, requestId, access)
     if (!target) return
@@ -212,7 +187,7 @@ router.post('/sessions', async (req: Request, res: Response<ApiResp<unknown>>) =
 router.post('/sessions/restore', async (req: Request, res: Response<ApiResp<unknown>>) => {
   const requestId = crypto.randomUUID()
   try {
-    const access = await resolveAccess(req, res, requestId)
+    const access = await orderAccess.resolve(req, res, requestId)
     if (!access) return
     const target = await resolveOrderTarget(req, res, requestId, access, true)
     if (!target) return

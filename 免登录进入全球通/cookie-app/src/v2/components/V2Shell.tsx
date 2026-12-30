@@ -1,375 +1,163 @@
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject, type MouseEvent } from 'react'
+import { Link, useLocation, useNavigationType } from 'react-router-dom'
+import { Button, Drawer, Tooltip, Dropdown } from 'antd'
+import { Moon, Sun, Monitor, ArrowLeft, ChevronRight, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Pause, Play, RefreshCw, Search, X } from 'lucide-react'
 import BrandLogo from '@/components/BrandLogo'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Link, NavLink, useLocation } from 'react-router-dom'
-import {
-  AlertTriangle,
-  BadgeCheck,
-  CalendarClock,
-  ChevronRight,
-  ClipboardList,
-  Gift,
-  LayoutDashboard,
-  Link2,
-  Megaphone,
-  PackageSearch,
-  LogOut,
-  Menu,
-  SearchCheck,
-  Settings,
-  ShieldCheck,
-  Smartphone,
-  UserRound,
-  UsersRound,
-  X,
-  type LucideIcon,
-} from 'lucide-react'
-import { cn } from '@/lib/utils'
+import { ACCOUNT_CENTER, ACCOUNT_VIEWS, ACTIVITIES, ACTIVITY_OVERVIEW, CHAT, CHAT_VIEWS, PANEL_GROUPS, panelEntryForPath } from '../lib/panelNavigation'
+import { preparePanelPage } from '../lib/panelPages'
+import { ActivityMenu } from './ActivityMenu'
+import { PanelShortcuts, useShortcuts } from './PanelShortcuts'
+import { usePanelControls } from './PanelProvider'
 
-type V2ShellProps = {
-  children: ReactNode
-  adminName?: string
-  accountCount?: number
-  attentionCount?: number
-  onLogout?: () => void
+type Props = { children: ReactNode; adminName?: string; onLogout?: () => void }
+const sidebarKey = 'cookie-app:sidebar-collapsed'
+function initialCollapse() {
+  try { return localStorage.getItem(sidebarKey) === 'true' } catch { return false }
 }
 
-type NavigationItem = {
-  label: string
-  href: string
-  icon: LucideIcon
-  end?: boolean
-  countKey?: 'accounts' | 'attention'
-}
-
-const NAVIGATION_GROUPS: Array<{ label: string; items: NavigationItem[] }> = [
-  {
-    label: '运营中心',
-    items: [
-      {
-        label: '工作台',
-        href: '/v2',
-        icon: LayoutDashboard,
-        end: true,
-        countKey: 'attention',
-      },
-      { label: '账号中心', href: '/v2/accounts', icon: Smartphone, countKey: 'accounts' },
-      { label: '任务中心', href: '/v2/tasks', icon: ClipboardList },
-      { label: '自动化计划', href: '/v2/automations', icon: CalendarClock },
-      { label: '权益活动', href: '/v2/benefits', icon: Gift, end: true },
-      { label: '周三拼图互转', href: '/v2/benefits/wed-puzzle?from=v2', icon: Gift },
-      { label: '全球通专区', href: '/v2/benefits/global-telecom', icon: BadgeCheck },
-      { label: '业务查询', href: '/v2/business', icon: SearchCheck },
-      { label: '产品查询', href: '/v2/product-query', icon: PackageSearch },
-    ],
-  },
-  {
-    label: '用户与访问',
-    items: [
-      { label: '专属链接', href: '/v2/links', icon: Link2 },
-      { label: '用户与权限', href: '/v2/users', icon: UsersRound },
-      { label: '公告管理', href: '/v2/announcements', icon: Megaphone },
-    ],
-  },
-  {
-    label: '系统',
-    items: [
-      { label: '日志与审计', href: '/v2/audit', icon: ShieldCheck },
-      { label: '系统设置', href: '/v2/settings', icon: Settings },
-    ],
-  },
-]
-
-const NAVIGATION_ITEMS = NAVIGATION_GROUPS.flatMap((group) => group.items)
-
-function formatCount(value?: number): string | undefined {
-  if (value === undefined || value === null || !Number.isFinite(value)) return undefined
-  if (value > 999) return '999+'
-  return String(Math.max(0, Math.floor(value)))
-}
-
-function pathMatches(pathname: string, item: NavigationItem): boolean {
-  if (item.end) return pathname === item.href || pathname === `${item.href}/`
-  return pathname === item.href || pathname.startsWith(`${item.href}/`)
-}
-
-function SidebarContent({
-  adminName,
-  accountCount,
-  attentionCount,
-  onNavigate,
-  onClose,
-  onLogout,
-}: {
-  adminName: string
-  accountCount?: number
-  attentionCount?: number
-  onNavigate?: () => void
-  onClose?: () => void
-  onLogout?: () => void
-}) {
-  const accountCountText = formatCount(accountCount)
-  const attentionCountText = formatCount(attentionCount)
-  const avatarText = adminName.trim().slice(0, 1).toUpperCase() || '管'
-
-  return (
-    <div className="flex h-full min-h-0 flex-col bg-white">
-      <div className="flex h-16 shrink-0 items-center gap-3 border-b border-zinc-200 px-4">
-        <BrandLogo />
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-semibold text-zinc-950">移动运营台</div>
-          <div className="mt-0.5 text-[11px] font-medium text-zinc-500">CMCC CONTROL</div>
-        </div>
-        {onClose ? (
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭导航"
-            className="grid h-8 w-8 shrink-0 place-items-center rounded-md text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800">
-            <X className="h-4 w-4" />
-          </button>
-        ) : null}
-      </div>
-
-      <nav className="min-h-0 flex-1 overflow-y-auto px-2 py-3" aria-label="V2 管理导航">
-        <div className="space-y-4">
-          {NAVIGATION_GROUPS.map((group) => (
-            <div key={group.label}>
-              <div className="mb-1 px-2 text-[11px] font-medium text-zinc-400">{group.label}</div>
-              <div className="space-y-1">
-                {group.items.map((item) => {
-                  const Icon = item.icon
-                  const count =
-                    item.countKey === 'accounts'
-                      ? accountCountText
-                      : item.countKey === 'attention'
-                        ? attentionCountText
-                        : undefined
-
-                  return (
-                    <NavLink
-                      key={item.href}
-                      to={item.href}
-                      end={item.end}
-                      onClick={onNavigate}
-                      className={({ isActive }) =>
-                        cn(
-                          'group flex h-10 items-center gap-3 rounded-md px-3 text-sm font-medium transition-colors',
-                          isActive
-                            ? 'bg-emerald-50 text-emerald-800'
-                            : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950',
-                        )
-                      }>
-                      {({ isActive }) => (
-                        <>
-                          <Icon
-                            className={cn(
-                              'h-[18px] w-[18px] shrink-0',
-                              isActive
-                                ? 'text-emerald-700'
-                                : 'text-zinc-400 group-hover:text-zinc-700',
-                            )}
-                          />
-                          <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                          {count !== undefined ? (
-                            <span
-                              className={cn(
-                                'inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none',
-                                item.countKey === 'attention' && Number(attentionCount) > 0
-                                  ? 'bg-amber-100 text-amber-800'
-                                  : isActive
-                                    ? 'bg-white text-emerald-800'
-                                    : 'bg-zinc-100 text-zinc-500',
-                              )}>
-                              {count}
-                            </span>
-                          ) : isActive ? (
-                            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                          ) : null}
-                        </>
-                      )}
-                    </NavLink>
-                  )
-                })}
-              </div>
-            </div>
-          ))}
-        </div>
-      </nav>
-
-      <div className="shrink-0 border-t border-zinc-200 p-3">
-        {attentionCountText !== undefined && Number(attentionCount) > 0 ? (
-          <NavLink
-            to="/v2/accounts?status=attention"
-            onClick={onNavigate}
-            className="mb-3 flex items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs text-amber-900 hover:bg-amber-100">
-            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
-            <span className="min-w-0 flex-1">有 {attentionCountText} 个账号需要处理</span>
-            <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-          </NavLink>
-        ) : null}
-        <div className="flex items-center gap-3 rounded-md px-2 py-1.5">
-          <div className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-zinc-900 text-xs font-semibold text-white">
-            {avatarText}
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-xs font-semibold text-zinc-900">{adminName}</div>
-            <div className="mt-0.5 text-[11px] text-zinc-500">系统管理员</div>
-          </div>
-          {onLogout ? (
-            <button
-              type="button"
-              onClick={onLogout}
-              aria-label="退出管理员登录"
-              className="grid h-8 w-8 shrink-0 place-items-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800">
-              <LogOut className="h-4 w-4" />
-            </button>
-          ) : (
-            <UserRound className="h-4 w-4 shrink-0 text-zinc-400" />
-          )}
-        </div>
-      </div>
-    </div>
+function slideIn(node: HTMLElement, reverse: boolean, local = false) {
+  if (!node.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  const distance = Math.min(local ? 12 : 24, Math.round(node.clientWidth * 0.045))
+  for (const animation of node.getAnimations()) {
+    if (animation.id === 'panel-slide') animation.cancel()
+  }
+  return node.animate(
+    [{ transform: `translateX(${reverse ? -distance : distance}px)` }, { transform: 'translateX(0)' }],
+    { id: 'panel-slide', duration: local ? 170 : 220, easing: 'cubic-bezier(.2,.8,.2,1)' },
   )
 }
 
-export default function V2Shell({
-  children,
-  adminName = '管理员',
-  accountCount,
-  attentionCount,
-  onLogout,
-}: V2ShellProps) {
+// 页内标签不改变路由。实际切换成功才滑动，点击当前标签或取消切换时不动。
+function onLocalTab(event: MouseEvent<HTMLDivElement>) {
+  const panel = event.currentTarget
+  const tab = event.target instanceof Element && event.target.closest('button[role="tab"][aria-selected="false"]')
+  if (!tab) return
+  const previous = tab.closest('[role="tablist"]')?.querySelector('[role="tab"][aria-selected="true"]')
+  if (!previous) return
+  const reverse = Boolean(previous.compareDocumentPosition(tab) & Node.DOCUMENT_POSITION_PRECEDING)
+  requestAnimationFrame(() => {
+    if (panel.contains(tab) && tab.getAttribute('aria-selected') === 'true') slideIn(panel, reverse, true)
+  })
+}
+
+const PanelFrame = createContext<RefObject<HTMLDivElement | null>>({ current: null })
+
+// 挂在路由的 Suspense 内，代码就绪才滑入。固定容器与读取缓存不随页面重建。
+export function PanelView({ children }: { children: ReactNode }) {
+  const page = useContext(PanelFrame)
+  const action = useNavigationType()
+  const { pathname, search } = useLocation()
+  const params = new URLSearchParams(search)
+  const section = [pathname, params.get('view'), params.get('tab'), params.get('source')].join('|')
+  useLayoutEffect(() => {
+    const node = page.current
+    if (!node) return
+    const motion = slideIn(node, action === 'POP')
+    return () => motion?.cancel()
+  }, [section, page])
+  return <>{children}</>
+}
+
+function PanelLayout({ children, adminName = '管理员', onLogout }: Props) {
+  const page = useRef<HTMLDivElement>(null)
   const location = useLocation()
-  const [mobileNavigationOpen, setMobileNavigationOpen] = useState(false)
-
-  const currentItem = useMemo(
-    () =>
-      [...NAVIGATION_ITEMS]
-        .sort((a, b) => b.href.length - a.href.length)
-        .find((item) => pathMatches(location.pathname, item)),
-    [location.pathname],
-  )
-
-  useEffect(() => {
-    setMobileNavigationOpen(false)
-  }, [location.pathname, location.search])
-
-  useEffect(() => {
-    if (!mobileNavigationOpen) return undefined
-
-    const previousOverflow = document.body.style.overflow
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setMobileNavigationOpen(false)
-    }
-    document.body.style.overflow = 'hidden'
-    document.addEventListener('keydown', onKeyDown)
-
-    return () => {
-      document.body.style.overflow = previousOverflow
-      document.removeEventListener('keydown', onKeyDown)
-    }
-  }, [mobileNavigationOpen])
-
-  const accountCountText = formatCount(accountCount)
-  const attentionCountText = formatCount(attentionCount)
-
-  return (
-    <div className="brand-page min-h-screen text-zinc-900">
-      <aside className="fixed inset-y-0 left-0 z-40 hidden w-56 border-r border-zinc-200 lg:block">
-        <SidebarContent
-          adminName={adminName}
-          accountCount={accountCount}
-          attentionCount={attentionCount}
-          onLogout={onLogout}
-        />
-      </aside>
-
-      {mobileNavigationOpen ? (
-        <div className="fixed inset-0 z-50 lg:hidden">
-          <button
-            type="button"
-            aria-label="关闭导航"
-            className="absolute inset-0 h-full w-full bg-black/40"
-            onClick={() => setMobileNavigationOpen(false)}
-          />
-          <aside
-            role="dialog"
-            aria-modal="true"
-            aria-label="移动端管理导航"
-            className="absolute inset-y-0 left-0 w-56 border-r border-zinc-200 shadow-2xl">
-            <SidebarContent
-              adminName={adminName}
-              accountCount={accountCount}
-              attentionCount={attentionCount}
-              onNavigate={() => setMobileNavigationOpen(false)}
-              onClose={() => setMobileNavigationOpen(false)}
-              onLogout={onLogout}
-            />
-          </aside>
-        </div>
-      ) : null}
-
-      <div className="min-h-screen lg:pl-56">
-        <header className="sticky top-0 z-30 flex h-14 items-center gap-3 border-b border-zinc-200 bg-white/95 px-3 backdrop-blur sm:px-5 lg:px-6">
-          <button
-            type="button"
-            onClick={() => setMobileNavigationOpen(true)}
-            aria-label="打开导航"
-            aria-expanded={mobileNavigationOpen}
-            className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-zinc-200 text-zinc-600 hover:bg-zinc-100 lg:hidden">
-            <Menu className="h-[18px] w-[18px]" />
-          </button>
-
-          <BrandLogo className="h-7 w-7 lg:hidden" />
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-sm font-semibold text-zinc-950">
-              {currentItem?.label || 'V2 管理台'}
-            </div>
-            <div className="mt-0.5 hidden text-[11px] text-zinc-500 sm:block">
-              北京时间 · 实时运营数据
-            </div>
-          </div>
-
-          <div className="hidden items-center gap-1.5 text-xs md:flex">
-            {accountCountText !== undefined ? (
-              <span className="rounded-md bg-zinc-100 px-2 py-1.5 text-zinc-600">
-                账号 <strong className="ml-1 font-semibold text-zinc-900">{accountCountText}</strong>
-              </span>
-            ) : null}
-            {attentionCountText !== undefined ? (
-              <span
-                className={cn(
-                  'rounded-md px-2 py-1.5',
-                  Number(attentionCount) > 0
-                    ? 'bg-amber-50 text-amber-800'
-                    : 'bg-emerald-50 text-emerald-700',
-                )}>
-                待处理{' '}
-                <strong className="ml-1 font-semibold">{attentionCountText}</strong>
-              </span>
-            ) : null}
-          </div>
-
-          <div
-            className="inline-flex h-9 shrink-0 items-center rounded-md border border-zinc-200 bg-zinc-100 p-0.5 text-xs font-semibold"
-            aria-label="版本切换">
-            <Link
-              to="/"
-              className="inline-flex h-7 items-center rounded px-2.5 text-zinc-500 hover:bg-white hover:text-zinc-900">
-              V1
-              <span className="ml-1 hidden font-normal sm:inline">经典版</span>
+  const [isCollapsed, setIsCollapsed] = useState(initialCollapse)
+  const [isMobileOpen, setIsMobileOpen] = useState(false)
+  const { dark,mode,setMode,isLive, setIsLive, refresh, refreshVersion } = usePanelControls()
+  const { openSearch } = useShortcuts()
+  const current = panelEntryForPath(location.pathname, location.search)
+  const root = current?.parent ? panelEntryForPath(current.parent) : current
+  const tabs = root?.href === ACCOUNT_CENTER ? ACCOUNT_VIEWS : root?.href === CHAT ? CHAT_VIEWS : null
+  const parent = current?.parent && !tabs ? root : null
+  const title = current?.href === ACTIVITIES ? ACTIVITY_OVERVIEW.label : (tabs ? root?.label : current?.label) || '移动能力面板'
+  const localRefresh = current?.href === '/v2/benefits/lucky-three-day' || current?.href === '/v2/benefits/global-telecom'
+  useEffect(() => { setIsMobileOpen(false) }, [location.key])
+  const view = current?.href || location.pathname
+  useLayoutEffect(() => {
+    if (!location.hash) window.scrollTo(0, 0)
+  }, [view, location.pathname, location.hash])
+  function collapse() {
+    try { localStorage.setItem(sidebarKey, String(!isCollapsed)) } catch { /* 浏览器限制持久化 */ }
+    setIsCollapsed(!isCollapsed)
+  }
+  const sidebar = (mobile = false) => {
+    const compact = isCollapsed && !mobile
+    return <div className="panel-sidebar-inner" data-compact={compact}>
+      <div className="panel-brand-row">
+        <Link className="panel-brand" to="/v2" aria-label="返回面板首页">
+          <BrandLogo className="h-8 w-8" />{!compact && <strong>移动能力面板</strong>}
+        </Link>
+        {mobile && <button type="button" aria-label="关闭导航" onClick={() => setIsMobileOpen(false)}><X size={18} /></button>}
+      </div>
+      {!mobile && <button className="panel-nav-search" aria-label="搜索能力" title="搜索能力 (⌘ K / Ctrl K)" onClick={openSearch}>
+        <Search size={16} />{!compact && <><span>搜索功能</span><kbd>⌘ K</kbd></>}
+      </button>}
+      <nav className="panel-navigation" aria-label="V2 管理导航">
+        {PANEL_GROUPS.map(group => <section key={group.label} aria-label={group.label}>
+          {!compact && <h2>{group.label}</h2>}
+          {group.items.map(item => {
+            if (item.href === ACTIVITIES) {
+              return <ActivityMenu key={item.href} item={item} compact={compact} current={root?.href === ACTIVITIES ? view : undefined} />
+            }
+            const link = <Link key={item.href} to={item.href} aria-label={item.label}
+              aria-current={root?.href === item.href ? 'page' : undefined} className="panel-menu-link">
+              <item.icon size={17} strokeWidth={1.8} />{!compact && <span>{item.label}</span>}
             </Link>
-            <NavLink
-              to="/v2"
-              className="inline-flex h-7 items-center rounded bg-white px-2.5 text-emerald-800 shadow-sm">
-              V2
-              <span className="ml-1 hidden font-normal sm:inline">新版</span>
-            </NavLink>
-          </div>
-        </header>
-
-        <main className="min-w-0 px-3 py-4 sm:px-5 sm:py-5 lg:px-6">{children}</main>
+            return compact ? <Tooltip key={item.href} title={item.label} placement="right">{link}</Tooltip> : link
+          })}
+        </section>)}
+      </nav>
+      <div className="panel-sidebar-footer">
+        {!compact && <><span className="panel-initial">{adminName.slice(0, 1)}</span>
+          <div className="panel-admin"><strong>{adminName}</strong><span>本地管理</span></div></>}
+        {onLogout && <Tooltip title="退出登录"><button aria-label="退出管理员登录" onClick={onLogout}><LogOut size={17} /></button></Tooltip>}
       </div>
     </div>
-  )
+  }
+  return <div data-color={dark?'dark':'light'} onFocusCapture={preparePanelPage} onPointerDownCapture={preparePanelPage} className={`panel-app ${isCollapsed ? 'panel-collapsed' : ''}`}>
+    <aside className="panel-desktop-sidebar">{sidebar()}</aside>
+    <Drawer title="能力目录" placement="left" size={264} open={isMobileOpen} onClose={() => setIsMobileOpen(false)}
+      styles={{ header: { display: 'none' }, body: { padding: 0 } }} destroyOnHidden>
+      {sidebar(true)}
+    </Drawer>
+    <div className="panel-main-layout">
+      <header className="panel-topbar">
+        <Button type="text" className="panel-mobile-menu" aria-label="打开导航" icon={<Menu size={20} />} onClick={() => setIsMobileOpen(true)} />
+        <Button type="text" className="panel-collapse-button" aria-label={isCollapsed ? '展开导航' : '折叠导航'} icon={isCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />} onClick={collapse} />
+        {parent && <Link to={parent.href} className="panel-parent" aria-label={'返回' + parent.label}>
+          <span>{parent.label}<ChevronRight size={14}/></span><ArrowLeft size={16} />
+        </Link>}
+        <h1 className="panel-page-title" title={title}>{title}</h1>
+        <div className="panel-topbar-actions">
+          <Button className="panel-mobile-menu" type="text" aria-label="搜索能力" icon={<Search size={18} />} onClick={openSearch} />
+          <Dropdown trigger={['click']} menu={{selectable:true,selectedKeys:[mode],items:[
+            {key:'light',label:'浅色',icon:<Sun size={15}/>},{key:'dark',label:'深色',icon:<Moon size={15}/>},{key:'system',label:'跟随系统',icon:<Monitor size={15}/>}
+          ], onClick:({key})=>setMode(key as typeof mode)}}>
+            <Button type="text" aria-label="界面主题" icon={dark?<Moon size={16}/>:<Sun size={16}/>}/>
+          </Dropdown>
+          <Tooltip title={isLive ? '暂停面板自动刷新' : '恢复面板自动刷新'}>
+            <Button type="text" aria-label={isLive ? '暂停实时' : '恢复实时'} className="panel-live" data-live={isLive}
+              onClick={() => setIsLive(!isLive)}>
+              <span className="panel-live-indicator" /><span className="panel-action-label">{isLive ? '自动刷新' : '已暂停'}</span>
+              {isLive ? <Pause size={14} /> : <Play size={14} />}
+            </Button>
+          </Tooltip>
+          {!localRefresh && <Tooltip title="刷新面板"><Button type="text" aria-label="刷新面板" icon={<RefreshCw key={refreshVersion} className="panel-refresh-icon" size={17} />} onClick={refresh} /></Tooltip>}
+        </div>
+      </header>
+      <main className="panel-content">
+        {tabs && <nav className="panel-views" aria-label={title + '视图'}>
+          {tabs.map(item => <Link key={item.href} to={item.href} aria-current={item.href === current?.href ? 'page' : undefined}>
+            {item.label}
+          </Link>)}
+        </nav>}
+        <div className="panel-page" ref={page} onClickCapture={onLocalTab}>
+          <PanelFrame.Provider value={page}>{children}</PanelFrame.Provider>
+        </div>
+      </main>
+    </div>
+  </div>
+}
+export default function V2Shell(props: Props) {
+  return <PanelShortcuts><PanelLayout {...props} /></PanelShortcuts>
 }

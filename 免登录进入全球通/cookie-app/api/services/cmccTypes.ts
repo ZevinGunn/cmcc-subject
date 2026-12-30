@@ -1,20 +1,5 @@
-export type ApiOk<T> = {
-  ok: true
-  data: T
-  message?: string
-  requestId?: string
-}
-
-export type ApiErr = {
-  ok: false
-  message: string
-  errorCode?: string
-  requestId?: string
-  phase?: string
-  debug?: unknown
-}
-
-export type ApiResp<T> = ApiOk<T> | ApiErr
+import type { ApiResponse as ApiResp } from '../../shared/apiResponse.js'
+export type { ApiResponse as ApiResp, ApiSuccess as ApiOk, ApiFailure as ApiErr } from '../../shared/apiResponse.js'
 
 export type SendSmsResp = ApiResp<{ cooldownSeconds: number }>
 
@@ -23,6 +8,7 @@ export type QqtSmsLoginResp = ApiResp<{ accessToken: string }>
 
 export type AccountSummary = {
   id: string
+  cookieCheckedAt?: string
   userId?: string
   ownerUsername?: string
   ownerDisplayName?: string
@@ -35,7 +21,7 @@ export type AccountSummary = {
   cookieUpdatedAt?: string
   cookieInvalidAt?: string
   cookieInvalidReason?: string
-  lastLoginMethod?: 'cmcc_sms' | 'cmcc_qr' | 'yunpan' | 'manual_cookie'
+  lastLoginMethod?: 'cmcc_sms' | 'cmcc_qr' | 'yunpan' | 'manual_cookie' | 'app_token'
   lastLoginAt?: string
   cookieSource?: 'sms' | 'qr' | 'yunpan' | 'manual' | 'qqt_sso'
   cookieExpireAt?: string
@@ -52,6 +38,8 @@ export type AccountSummary = {
   yunpanSessionInvalidAt?: string
   hasCmccAppCookie?: boolean
   cmccAppCookieUpdatedAt?: string
+  hasCmccNativeAppCookie?: boolean
+  cmccNativeAppCookieUpdatedAt?: string
   hasAigouSession?: boolean
   aigouSessionUpdatedAt?: string
   hasBuildingBricksSession?: boolean
@@ -91,6 +79,7 @@ export type AccountsCleanupResp = ApiResp<{
 export type AccountCookieResp = ApiResp<{ cookie: string }>
 
 export type AccountCookieSetResp = ApiResp<{ cookie: string }>
+export type AccountAppCookieSetResp = ApiResp<{ stored: true }>
 
 export type AccountActivateResp = ApiResp<{
   encrypted: string

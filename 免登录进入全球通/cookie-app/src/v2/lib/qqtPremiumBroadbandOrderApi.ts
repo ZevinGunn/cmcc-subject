@@ -24,12 +24,22 @@ export type QqtPremiumBroadbandResult = {
   response: unknown
 }
 
+export type QqtPremiumBroadbandSms = {
+  required: boolean
+  sent: boolean
+  cooldownSeconds: number
+  indexResponse?: unknown
+  sendResponse?: unknown
+  checkResponse?: unknown
+  message?: string
+}
+
 export type QqtPremiumBroadbandSession = {
   id: string
   accountId: string
   maskedPhone: string
   maskedOwnerName?: string
-  stage: 'ready' | 'checked' | 'finished'
+  stage: 'ready' | 'checked' | 'sms_required' | 'finished'
   productName: string
   contractMonths: 24
   gears: QqtPremiumBroadbandGear[]
@@ -38,6 +48,7 @@ export type QqtPremiumBroadbandSession = {
   initializationResponse?: unknown
   precheck?: QqtPremiumBroadbandCheck
   lastResult?: QqtPremiumBroadbandResult
+  sms?: QqtPremiumBroadbandSms
   createdAt: string
   updatedAt: string
   expiresAt: string
@@ -89,4 +100,21 @@ export async function deleteQqtPremiumBroadbandSession(sessionId: string): Promi
     'DELETE',
   )
   return data.deleted
+}
+
+export async function sendQqtPremiumBroadbandSms(sessionId: string): Promise<QqtPremiumBroadbandSession> {
+  const data = await requestApiJson<SessionResponse>(
+    `/api/qqt-premium-broadband-orders/sessions/${encodeURIComponent(sessionId)}/sms/send`,
+    'POST',
+  )
+  return data.session
+}
+
+export async function verifyQqtPremiumBroadbandSms(sessionId: string, smsCode: string): Promise<QqtPremiumBroadbandSession> {
+  const data = await requestApiJson<SessionResponse>(
+    `/api/qqt-premium-broadband-orders/sessions/${encodeURIComponent(sessionId)}/sms/verify`,
+    'POST',
+    { smsCode },
+  )
+  return data.session
 }

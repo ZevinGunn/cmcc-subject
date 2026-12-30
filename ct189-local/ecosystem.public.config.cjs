@@ -34,6 +34,8 @@ module.exports = {
         "tunnel",
         "--config",
         path.join(root, ".public/tunnel.yml"),
+        "--metrics", "127.0.0.1:20244",
+        "--edge-ip-version", "4",
         "run",
       ],
       autorestart: true,

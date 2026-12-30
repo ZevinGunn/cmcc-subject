@@ -18,6 +18,16 @@ test("redacts authorization headers for bearer and basic credentials", () => {
   assert.match(output, /Authorization: \[REDACTED\]/i);
 });
 
+test("host metrics return real resource fields without secrets", async () => {
+  const metrics = await testHelpers.hostMetrics();
+  assert.equal(typeof metrics.sampledAt, "string");
+  assert.equal(typeof metrics.cpu.percent, "number");
+  assert.equal(metrics.cpu.percent >= 0 && metrics.cpu.percent <= 100, true);
+  assert.equal(metrics.memory.totalBytes > 0, true);
+  assert.equal(Array.isArray(metrics.load), true);
+  assert.equal(metrics.hostname.includes("/"), false);
+});
+
 test("redacts complete cookie headers and token-like JSON fields", () => {
   const output = testHelpers.redact([
     "Cookie: sid=first; refresh=second; theme=dark",

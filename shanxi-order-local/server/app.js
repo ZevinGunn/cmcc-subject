@@ -32,6 +32,8 @@ export function createApp(service,{port=4318,dist=path.resolve('dist'),devOrigin
  app.get('/api/connection',route(()=>service.bridge.status()));
  app.post('/api/login/open',route(()=>service.openLogin?service.openLogin():service.exclusive(()=>service.bridge.open())));
  app.post('/api/login/sms',route(req=>service.sendLoginSms(req.body?.phone,req.body?.agreed)));
+ app.post('/api/login/sim/start',route(req=>service.startSimLogin(req.body?.phone,req.body?.agreed)));
+ app.post('/api/login/sim/poll',route(req=>service.pollSimLogin(req.body?.id)));
  app.post('/api/login/verify',route(req=>service.login(req.body?.id,req.body?.code,req.body?.agreed)));
  app.post('/api/login/sync',route(()=>service.sync()));
  app.post('/api/logout',guarded(()=>service.logout()));

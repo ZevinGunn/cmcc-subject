@@ -1,3 +1,7 @@
+import PanelMessage from '../components/PanelMessage'
+import { useDialogDismiss } from '@/hooks/useDialogDismiss'
+import { requestAnnouncement } from '@/lib/announcementRequest'
+import { usePanelControls } from '../components/PanelProvider'
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react'
 import {
   AlertTriangle,
@@ -15,7 +19,6 @@ import {
   Loader2,
   Pencil,
   Plus,
-  RefreshCw,
   Trash2,
   X,
 } from 'lucide-react'
@@ -38,10 +41,6 @@ type Announcement = {
   updatedAt: string
   status: AnnouncementStatus
 }
-
-type ApiResponse<T> =
-  | { ok: true; data: T; requestId: string }
-  | { ok: false; message: string; errorCode: string; requestId: string }
 
 type EditorValue = {
   title: string
@@ -122,20 +121,6 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#039;')
 }
 
-async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
-    credentials: 'same-origin',
-    ...init,
-    headers: init?.body ? { 'Content-Type': 'application/json', ...init.headers } : init?.headers,
-  })
-  const payload = await response.json() as ApiResponse<T>
-  if (!payload.ok) {
-    const failure = payload as Extract<ApiResponse<T>, { ok: false }>
-    throw new Error(failure.message || '请求失败')
-  }
-  return payload.data
-}
-
 function AnnouncementEditor({
   announcement,
   onClose,
@@ -151,19 +136,24 @@ function AnnouncementEditor({
   const [previewOpen, setPreviewOpen] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
+  const dialogRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    const previousOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !saving) onClose()
+    const previousFocus = document.activeElement as HTMLElement | null
+    const dialog = dialogRef.current!
+    const controls = () => Array.from(dialog.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), iframe, [tabindex="0"]')).filter(control => control.getClientRects().length > 0)
+    dialog.querySelector<HTMLInputElement>('input')?.focus()
+    const trapFocus = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab') return
+      const nodes = controls(), first = nodes[0], last = nodes[nodes.length - 1]
+      if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) { event.preventDefault(); last?.focus() }
+      else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) { event.preventDefault(); first?.focus() }
     }
-    document.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.body.style.overflow = previousOverflow
-      document.removeEventListener('keydown', onKeyDown)
-    }
-  }, [onClose, saving])
+    dialog.addEventListener('keydown', trapFocus)
+    return () => { dialog.removeEventListener('keydown', trapFocus); previousFocus?.focus() }
+  }, [])
+
+  useDialogDismiss(onClose, { saving })
 
   function wrapSelection(before: string, after = before) {
     const textarea = textareaRef.current
@@ -223,7 +213,7 @@ function AnnouncementEditor({
         publishAt: fromLocalInput(value.publishAt),
         expireAt: value.expireAt ? fromLocalInput(value.expireAt) : null,
       }
-      const data = await apiRequest<{ announcement: Announcement }>(
+      const data = await requestAnnouncement<{ announcement: Announcement }>(
         announcement ? `/api/announcements/admin/${announcement.id}` : '/api/announcements/admin',
         { method: announcement ? 'PUT' : 'POST', body: JSON.stringify(body) },
       )
@@ -238,7 +228,7 @@ function AnnouncementEditor({
   const previewDocument = `<!doctype html><html><head><meta charset="utf-8"><style>body{font:14px/1.7 system-ui,sans-serif;color:#18181b;padding:20px;overflow-wrap:anywhere}img{max-width:100%;height:auto}table{border-collapse:collapse;max-width:100%}th,td{border:1px solid #d4d4d8;padding:6px 8px}blockquote{border-left:3px solid #10b981;margin-left:0;padding-left:12px;color:#52525b}</style></head><body>${value.contentHtml}</body></html>`
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-end justify-center bg-black/45 sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-label={announcement ? '编辑公告' : '新建公告'}>
+    <div ref={dialogRef} className="fixed inset-0 z-[70] flex items-end justify-center bg-black/45 sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-label={announcement ? '编辑公告' : '新建公告'}>
       <div className="flex max-h-[96vh] w-full max-w-5xl flex-col bg-white shadow-2xl sm:max-h-[92vh] sm:rounded-md">
         <div className="flex h-14 shrink-0 items-center gap-3 border-b border-zinc-200 px-4 sm:px-5">
           <div className="min-w-0 flex-1">
@@ -335,16 +325,16 @@ function AnnouncementEditor({
             </div>
           </div>
 
+        </div>
+
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-zinc-200 px-4 py-3 sm:px-5">
           {error ? (
-            <div className="mt-4 flex items-start gap-2 border-l-4 border-rose-500 bg-rose-50 px-3 py-2.5 text-sm text-rose-800">
+            <div role="alert" className="flex w-full items-start gap-2 border-l-4 border-rose-500 bg-rose-50 px-3 py-2.5 text-sm text-rose-800">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> {error}
             </div>
           ) : null}
-        </div>
-
-        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-zinc-200 px-4 py-3 sm:px-5">
           <button type="button" onClick={onClose} disabled={saving} className="h-9 rounded-md border border-zinc-300 px-3 text-sm font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50">取消</button>
-          <button type="button" onClick={() => void save()} disabled={saving} className="inline-flex h-9 min-w-24 items-center justify-center gap-2 rounded-md bg-zinc-950 px-3 text-sm font-medium text-white hover:bg-zinc-800 disabled:opacity-60">
+          <button type="button" onClick={() => void save()} disabled={saving} className="inline-flex h-9 min-w-24 items-center justify-center gap-2 rounded-md bg-blue-600 px-3 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-60">
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
             {saving ? '保存中' : '保存公告'}
           </button>
@@ -355,6 +345,8 @@ function AnnouncementEditor({
 }
 
 export default function V2AnnouncementsPage() {
+  const { refreshVersion } = usePanelControls()
+  const readVersion = useRef(0)
   const [announcements, setAnnouncements] = useState<Announcement[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string>()
@@ -365,19 +357,20 @@ export default function V2AnnouncementsPage() {
   const [toast, setToast] = useState<string>()
 
   const load = useCallback(async () => {
+    const version = ++readVersion.current
     setLoading(true)
     setError(undefined)
     try {
-      const data = await apiRequest<{ announcements: Announcement[] }>('/api/announcements/admin')
-      setAnnouncements(data.announcements)
+      const data = await requestAnnouncement<{ announcements: Announcement[] }>('/api/announcements/admin')
+      if (version === readVersion.current) setAnnouncements(data.announcements)
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : '加载公告失败')
+      if (version === readVersion.current) setError(loadError instanceof Error ? loadError.message : '加载公告失败')
     } finally {
-      setLoading(false)
+      if (version === readVersion.current) setLoading(false)
     }
   }, [])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => { void load() }, [load, refreshVersion])
   useEffect(() => {
     if (!toast) return
     const timer = window.setTimeout(() => setToast(undefined), 3000)
@@ -388,7 +381,9 @@ export default function V2AnnouncementsPage() {
     if (!deleteTarget) return
     setDeleting(true)
     try {
-      await apiRequest<Record<string, never>>(`/api/announcements/admin/${deleteTarget.id}`, { method: 'DELETE' })
+      await requestAnnouncement<Record<string, never>>(`/api/announcements/admin/${deleteTarget.id}`, { method: 'DELETE' })
+      readVersion.current++
+      setLoading(false)
       setAnnouncements((current) => current.filter((item) => item.id !== deleteTarget.id))
       setDeleteTarget(null)
       setToast('公告已删除')
@@ -402,17 +397,15 @@ export default function V2AnnouncementsPage() {
   const filtered = status === 'all' ? announcements : announcements.filter((item) => item.status === status)
 
   return (
-    <div className="mx-auto w-full max-w-[1500px] space-y-4">
+    <div className="panel-announcements mx-auto w-full max-w-[1500px] space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <h1 className="text-xl font-semibold text-zinc-950">公告管理</h1>
-          <p className="mt-1 text-sm text-zinc-500">定时发布通知，管理 public 页面提醒策略</p>
+          <p className="mt-1 text-sm text-zinc-500">管理专属页面的公告和发布时间</p>
         </div>
         <div className="flex items-center gap-2">
-          <button type="button" onClick={() => void load()} disabled={loading} aria-label="刷新公告" title="刷新" className="grid h-9 w-9 place-items-center rounded-md border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 disabled:opacity-50">
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-          </button>
-          <button type="button" onClick={() => setEditor(null)} className="inline-flex h-9 items-center gap-2 rounded-md bg-zinc-950 px-3 text-sm font-medium text-white hover:bg-zinc-800">
+          {loading && announcements.length > 0 && <span role="status" className="text-xs text-zinc-500">刷新中</span>}
+          <button type="button" onClick={() => setEditor(null)} className="inline-flex h-9 items-center gap-2 rounded-md bg-blue-600 px-3 text-sm font-medium text-white hover:bg-blue-700">
             <Plus className="h-4 w-4" /> 新建公告
           </button>
         </div>
@@ -424,35 +417,20 @@ export default function V2AnnouncementsPage() {
         ] as const).map(([value, label]) => {
           const count = value === 'all' ? announcements.length : announcements.filter((item) => item.status === value).length
           return (
-            <button key={value} type="button" onClick={() => setStatus(value)} className={`h-8 rounded-md px-2.5 text-xs font-medium ${status === value ? 'bg-zinc-900 text-white' : 'text-zinc-600 hover:bg-zinc-100'}`}>
-              {label} <span className={status === value ? 'text-zinc-300' : 'text-zinc-400'}>{count}</span>
+            <button key={value} type="button" onClick={() => setStatus(value)} className={`h-8 rounded-md px-2.5 text-xs font-medium ${status === value ? 'bg-blue-600 text-white' : 'text-zinc-600 hover:bg-zinc-100'}`}>
+              {label} <span className={status === value ? 'text-blue-100' : 'text-zinc-400'}>{loading && !announcements.length ? '' : count}</span>
             </button>
           )
         })}
       </div>
 
-      {error ? (
-        <div className="flex items-start gap-2 border-l-4 border-rose-500 bg-rose-50 px-3 py-3 text-sm text-rose-800">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span className="min-w-0 flex-1">{error}</span>
-          <button type="button" onClick={() => setError(undefined)} aria-label="关闭错误提示"><X className="h-4 w-4" /></button>
-        </div>
-      ) : null}
+      <PanelMessage type="error" text={error} />
 
-      <div className="overflow-hidden border-y border-zinc-200 bg-white sm:rounded-md sm:border">
-        <div className="hidden grid-cols-[minmax(240px,1fr)_120px_140px_160px_88px] gap-3 border-b border-zinc-200 bg-zinc-50 px-4 py-2 text-[11px] font-medium text-zinc-500 lg:grid">
+      <div aria-busy={loading} className="overflow-hidden border-y border-zinc-200 bg-white sm:rounded-md sm:border">
+        <div className="panel-announcement-header gap-3 border-b border-zinc-200 bg-zinc-50 px-4 py-2 text-[11px] font-medium text-zinc-500">
           <span>公告</span><span>状态 / 等级</span><span>发布时间</span><span>失效时间</span><span className="text-right">操作</span>
         </div>
-        {loading && announcements.length === 0 ? (
-          <div className="divide-y divide-zinc-100">
-            {[0, 1, 2, 3].map((item) => (
-              <div key={item} className="grid animate-pulse gap-3 px-4 py-4 lg:grid-cols-[minmax(240px,1fr)_120px_140px_160px_88px]">
-                <div><div className="h-4 w-3/5 rounded bg-zinc-200" /><div className="mt-2 h-3 w-2/5 rounded bg-zinc-100" /></div>
-                <div className="h-6 w-20 rounded bg-zinc-100" /><div className="h-4 w-24 rounded bg-zinc-100" /><div className="h-4 w-24 rounded bg-zinc-100" />
-              </div>
-            ))}
-          </div>
-        ) : filtered.length === 0 ? (
+        {filtered.length === 0 && !loading && !error ? (
           <div className="px-4 py-16 text-center">
             <BellRing className="mx-auto h-8 w-8 text-zinc-300" />
             <p className="mt-3 text-sm font-medium text-zinc-700">{announcements.length === 0 ? '还没有公告' : '没有符合筛选条件的公告'}</p>
@@ -464,11 +442,11 @@ export default function V2AnnouncementsPage() {
               const level = LEVEL_META[item.level]
               const state = STATUS_META[item.status]
               return (
-                <div key={item.id} className="grid gap-3 px-4 py-3.5 hover:bg-zinc-50/70 lg:grid-cols-[minmax(240px,1fr)_120px_140px_160px_88px] lg:items-center">
+                <div key={item.id} className="panel-announcement-row grid gap-3 px-4 py-3.5 hover:bg-zinc-50/70">
                   <div className="min-w-0">
                     <div className="flex min-w-0 items-center gap-2">
                       {item.important ? <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" aria-label="重要公告" /> : null}
-                      <strong className="truncate text-sm text-zinc-950">{item.title}</strong>
+                      <strong className="truncate text-sm text-zinc-950" title={item.title}>{item.title}</strong>
                     </div>
                     <div className="mt-1 truncate text-xs text-zinc-500">由 {item.createdBy || '管理员'} 更新于 {formatDate(item.updatedAt)}</div>
                   </div>
@@ -476,7 +454,7 @@ export default function V2AnnouncementsPage() {
                     <span className={`rounded px-1.5 py-1 text-[11px] font-medium ${state.className}`}>{state.label}</span>
                     <span className={`rounded px-1.5 py-1 text-[11px] font-semibold ring-1 ring-inset ${level.className}`}>{level.label}</span>
                   </div>
-                  <div className="flex items-center gap-1.5 text-xs text-zinc-600"><CalendarClock className="h-3.5 w-3.5 shrink-0 text-zinc-400 lg:hidden" />{formatDate(item.publishAt)}</div>
+                  <div className="flex items-center gap-1.5 text-xs text-zinc-600"><CalendarClock className="panel-announcement-date-icon h-3.5 w-3.5 shrink-0 text-zinc-400" />{formatDate(item.publishAt)}</div>
                   <div className="text-xs text-zinc-500">{formatDate(item.expireAt)}</div>
                   <div className="flex justify-end gap-1">
                     <button type="button" onClick={() => setEditor(item)} title="编辑" aria-label={`编辑 ${item.title}`} className="grid h-8 w-8 place-items-center rounded-md text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"><Pencil className="h-4 w-4" /></button>
@@ -494,6 +472,8 @@ export default function V2AnnouncementsPage() {
           announcement={editor ?? undefined}
           onClose={() => setEditor(undefined)}
           onSaved={(saved) => {
+            readVersion.current++
+            setLoading(false)
             setAnnouncements((current) => [saved, ...current.filter((item) => item.id !== saved.id)])
             setEditor(undefined)
             setToast(editor ? '公告已更新' : '公告已创建')
@@ -503,7 +483,7 @@ export default function V2AnnouncementsPage() {
 
       <V2ConfirmDialog open={Boolean(deleteTarget)} title="删除公告？" description={deleteTarget ? `公告“${deleteTarget.title}”及全部用户提醒记录将被删除，建议日常下线使用停用。` : ''} confirmLabel="删除公告" destructive loading={deleting} onClose={() => setDeleteTarget(null)} onConfirm={() => void remove()} />
 
-      {toast ? <div className="fixed right-4 top-16 z-[90] rounded-md bg-zinc-950 px-4 py-3 text-sm font-medium text-white shadow-xl">{toast}</div> : null}
+      <PanelMessage type="success" text={toast} />
     </div>
   )
 }

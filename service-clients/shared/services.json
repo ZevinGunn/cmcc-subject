@@ -16,6 +16,8 @@
     { "id": "notice", "name": "资费公告查询", "url": "https://notice.1008086.xyz/", "group": "查询与工具", "sourceService": "notice", "description": "中国移动资费公示公告" },
     { "id": "tools", "name": "Tools 工具工作台", "url": "https://tools.1008086.xyz/", "group": "查询与工具", "sourceService": "tools", "description": "链接、二维码、AES 与文本处理" },
     { "id": "home-console", "name": "移动用户管理", "url": "https://home.1008086.xyz/", "group": "管理控制台", "sourceService": "home", "description": "用户、账号与访问权限管理" },
-    { "id": "project", "name": "Project Ops", "url": "https://project.1008086.xyz/", "group": "管理控制台", "sourceService": "project", "description": "项目运行与运维管理，需管理员登录" }
+    { "id": "project", "name": "Project Ops", "url": "https://project.1008086.xyz/", "group": "管理控制台", "sourceService": "project", "description": "项目运行与运维管理，需管理员登录" },
+    { "id": "ct189", "name": "北京电信快捷服务", "url": "https://ct189.1008086.xyz/", "group": "移动业务", "sourceService": "ct189", "description": "北京电信业务与账号管理" },
+    { "id": "shanxi", "name": "山西移动业务订购", "url": "https://shanxi.1008086.xyz/", "group": "移动业务", "sourceService": "shanxi", "description": "山西移动业务办理与记录查询" }
   ]
 }

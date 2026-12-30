@@ -1,19 +1,19 @@
 import BrandLogo from '@/components/BrandLogo'
 import { AppWindow, ArrowLeft, BadgeDollarSign, BadgePercent, Blocks, ChevronDown, ChevronUp, Gauge, Gem, Gift, PackagePlus, Settings2, ShoppingBag, Smartphone, Store, TicketCheck, Wifi } from 'lucide-react'
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { cn } from '@/lib/utils'
 import type { BusinessOrderAccount } from '../lib/businessOrderApi'
-import V2BenefitOrderWorkflowPage from './V2BenefitOrderWorkflowPage'
-import V2BusinessOrderPage from './V2BusinessOrderPage'
-import V2BmccActivityOrderPage from './V2BmccActivityOrderPage'
-import V2BroadbandOrderPage from './V2BroadbandOrderPage'
-import V2QqtPremiumBroadbandPage from './V2QqtPremiumBroadbandPage'
-import V2AigouOrderPage from './V2AigouOrderPage'
+const V2BenefitOrderWorkflowPage = lazy(() => import('./V2BenefitOrderWorkflowPage'))
+const V2BusinessOrderPage = lazy(() => import('./V2BusinessOrderPage'))
+const V2BmccActivityOrderPage = lazy(() => import('./V2BmccActivityOrderPage'))
+const V2BroadbandOrderPage = lazy(() => import('./V2BroadbandOrderPage'))
+const V2QqtPremiumBroadbandPage = lazy(() => import('./V2QqtPremiumBroadbandPage'))
+const V2AigouOrderPage = lazy(() => import('./V2AigouOrderPage'))
 import type { CocAppBusinessId, RetailBusinessId } from '../lib/benefitOrderApi'
 import { AGE_FEED_DEFAULTS, AGE_FEED_SOURCE_URL } from '../../../shared/ageFeed'
 
-type OrderMode = 'global_diamond' | 'global_diamond_app' | 'age_feed' | 'building_bricks' | 'broadband' | 'qqt_premium_broadband' | 'premium_membership' | 'coc_app' | 'mobile_retail' | 'aigou' | 'bmcc_activity' | 'standard_bag' | 'deluxe_bag'
+type OrderMode = 'global_diamond' | 'global_diamond_app' | 'age_feed' | 'building_bricks' | 'broadband' | 'qqt_premium_broadband' | 'premium_membership' | 'coc_app' | 'mobile_retail' | 'aigou' | 'bmcc_activity' | 'traffic_doubling' | 'standard_bag' | 'deluxe_bag'
 
 const MODES = [
   { id: 'global_diamond' as const, label: '卓越钻石卡', description: '全球通合约订购', icon: Gem },
@@ -29,6 +29,7 @@ const MODES = [
   { id: 'mobile_retail' as const, label: '移动商城', description: '套餐与融合权益', icon: Store },
   { id: 'aigou' as const, label: '爱购商城', description: '权益直订与购物车', icon: ShoppingBag },
   { id: 'bmcc_activity' as const, label: '5GA 加速', description: '北京移动活动订购', icon: Gauge },
+  { id: 'traffic_doubling' as const, label: '欢畅流量翻番', description: '北京移动 · 24个月合约', icon: Gauge },
   { id: 'ai_bean_contract' as const, label: 'AI豆倍享合约', description: '独立原版订购页面', icon: BadgePercent },
   { id: 'fly_card_8' as const, label: '8元4G飞享卡', description: '北京移动原版套餐页', icon: BadgeDollarSign },
 ]
@@ -107,7 +108,7 @@ export default function V2UnifiedBusinessOrderPage({
               role="tab"
               aria-selected={active}
               hidden={hidden}
-              onClick={() => setMode(item.id)}
+              onClick={() => { setMode(item.id); setSelectorExpanded(false) }}
               className={cn(
                 'min-h-[64px] items-center gap-3 rounded-md border px-3 py-2 text-left transition-colors',
                 hidden ? 'hidden' : 'flex',
@@ -131,6 +132,7 @@ export default function V2UnifiedBusinessOrderPage({
         </button>
       </div>
 
+      <Suspense fallback={<span role="status" className="sr-only">正在加载业务表单</span>}>
       {mode === 'global_diamond' || mode === 'global_diamond_app' || mode === 'age_feed' ? (
         <V2BusinessOrderPage
           key={mode}
@@ -159,8 +161,10 @@ export default function V2UnifiedBusinessOrderPage({
           initialAccountId={initialAccountId}
           allowManualPhone={allowManualPhone}
         />
-      ) : mode === 'bmcc_activity' ? (
+      ) : mode === 'bmcc_activity' || mode === 'traffic_doubling' ? (
         <V2BmccActivityOrderPage
+          key={mode}
+          initialActivityName={mode === 'traffic_doubling' ? 'enjoyTrafficDoubling' : undefined}
           accounts={accounts}
           initialAccountId={initialAccountId}
           allowManualPhone={allowManualPhone}
@@ -246,6 +250,7 @@ export default function V2UnifiedBusinessOrderPage({
           allowManualPhone={allowManualPhone}
         />
       )}
+      </Suspense>
     </div>
   )
 }

@@ -14,6 +14,17 @@ export default defineConfig(({ mode }) => {
       react(),
       tsconfigPaths(),
     ],
+    build: {
+      rollupOptions: {
+        output: {
+          // 多个按需页面共用的图标一起加载，避免每个图标额外请求一个小文件。
+          onlyExplicitManualChunks: true,
+          manualChunks(id) {
+            if (id.includes('/node_modules/lucide-react/')) return 'icons'
+          },
+        },
+      },
+    },
     server: {
       port: 5702,
       host: '0.0.0.0',

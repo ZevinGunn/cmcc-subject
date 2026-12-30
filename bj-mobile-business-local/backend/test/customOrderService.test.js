@@ -57,6 +57,51 @@ test('unwraps portal data and detects SMS confirmation responses', () => {
   assert.equal(customOrderInternals.isSmsRequired({ raw: { code: 'bizSuccess' }, data: {} }), false)
 })
 
+test('returns the real commit rejection with its business message and data', async () => {
+  const raw = { success: false, code: 'NOT_ELIGIBLE', message: '该号码不符合办理条件', data: { reason: 'PLAN_CONFLICT', typeKey: 'secret' } }
+  const result = await customOrderInternals.normalizeCommitResult({ id: 'test-session' }, { ok: true, raw }, {})
+  assert.equal(result.ok, false)
+  assert.equal(result.message, raw.message)
+  assert.deepEqual(result.raw, { ...raw, data: { reason: 'PLAN_CONFLICT' } })
+})
+
+test('retains commit and final callback and does not promote a failed callback to success', async () => {
+  const raw = { success: true, code: 'bizSuccess', message: '提交成功', data: { resType: 'showbljg' } }
+  const callback = { success: true, code: 'bizSuccess', data: { resultCode: '99', resultDesc: '当前套餐无法办理', extra: 'operator detail' } }
+  let queries = 0
+  const result = await customOrderInternals.normalizeCommitResult({ id: 'test-session' }, { ok: true, raw, data: raw.data }, {}, async () => {
+    queries += 1
+    return { ok: true, status: 200, raw: callback, data: callback.data }
+  })
+  assert.equal(queries, 1)
+  assert.equal(result.ok, true)
+  assert.equal(result.data.success, false)
+  assert.equal(result.data.uncertain, false)
+  assert.equal(result.data.message, callback.data.resultDesc)
+  assert.equal(result.data.code, '99')
+  assert.deepEqual(result.data.response, raw)
+  assert.deepEqual(result.data.resultResponse, callback)
+})
+
+test('marks a missing final callback as uncertain while preserving the successful submission', async () => {
+  const raw = { success: true, code: 'bizSuccess', data: { resType: 'showbljg' } }
+  const missing = { responseReceived: false, code: 'NETWORK_ERROR' }
+  const result = await customOrderInternals.normalizeCommitResult({ id: 'test-session' }, { ok: true, raw, data: raw.data }, {}, async () => ({ ok: false, status: 0, raw: missing, message: '网络中断' }))
+  assert.equal(result.data.success, false)
+  assert.equal(result.data.uncertain, true)
+  assert.deepEqual(result.data.response, raw)
+  assert.deepEqual(result.data.resultResponse, missing)
+})
+
+test('keeps the actual SMS confirmation response without exposing its context key', async () => {
+  const raw = { success: false, code: 'need_sms_check', message: '请验证订购短信', data: { typeKey: 'test-secret', smsType: 'need_sms_check_v2' } }
+  const result = await customOrderInternals.normalizeCommitResult({ id: 'test-sms-session' }, { ok: true, raw, data: raw.data }, { config: {}, payload: {} })
+  assert.equal(result.data.status, 'sms_required')
+  assert.equal(result.data.message, raw.message)
+  assert.equal(result.data.response.code, raw.code)
+  assert.equal(JSON.stringify(result.data).includes('test-secret'), false)
+})
+
 test('normalizes six-digit order codes and eight-digit verification passwords', () => {
   assert.equal(customOrderInternals.normalizeSmsVerificationCode('123456', 'OTHER'), '123456')
   assert.equal(customOrderInternals.normalizeSmsVerificationCode('12345678', 'JFBXHY'), '123458')

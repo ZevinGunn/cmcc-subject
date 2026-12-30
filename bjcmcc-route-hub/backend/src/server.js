@@ -5,6 +5,7 @@ import { config } from './config.js'
 import { expiredCookie, isAdmin, login, logout, sessionCookie } from './services/adminSession.js'
 import { applyPending, discardPending, importHistory, normalizeCatalogType, publicCatalog, rollbackCatalog } from './services/catalogStore.js'
 import { createImport, syncOfficialBundle } from './services/importService.js'
+import { publicShanxiCatalog } from './services/shanxiCatalog.js'
 
 const app = express()
 
@@ -35,6 +36,11 @@ app.get('/api/health', (_req, res) => {
 app.get('/api/catalog', asyncRoute(async (req, res) => {
   res.set('cache-control', 'public, max-age=30')
   res.json({ ok: true, data: await publicCatalog(normalizeCatalogType(req.query?.type)) })
+}))
+
+app.get('/api/shanxi/catalog', asyncRoute(async (_req, res) => {
+  res.set('cache-control', 'public, max-age=300')
+  res.json({ ok: true, data: await publicShanxiCatalog() })
 }))
 
 app.get('/api/admin/session', (req, res) => {

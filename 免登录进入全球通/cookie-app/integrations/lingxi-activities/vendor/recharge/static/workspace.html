@@ -1,0 +1,81 @@
+<main class="portal-shell wed-shell">
+  <section class="wed-heading"><div><h1>周三充值日</h1><p>计划调度、账号预热与逐次领取记录。</p></div><button id="wed-refresh" class="secondary" type="button">刷新</button></section>
+  <div class="workspace-account-layout">
+  <section class="workspace-account-rail wed-account-panel" aria-label="共享账号"><div class="wed-account-heading"><h2>共享账号 <span id="wed-account-count">—</span></h2><span>仅预热有效账号自动参与</span></div><div id="wed-accounts" class="wed-accounts workspace-account-list" role="group" aria-label="查看充值日账号"></div></section>
+  <div class="workspace-account-content">
+
+  <section class="wed-panel"><div class="wed-list-heading"><div class="wed-tabs" role="tablist" aria-label="周三充值日内容"><button id="wed-tab-activity" role="tab" aria-controls="wed-activity" aria-selected="true" type="button">活动与奖品</button><button id="wed-tab-plans" role="tab" aria-controls="wed-plans" aria-selected="false" type="button">计划配置</button><button id="wed-tab-runs" role="tab" aria-controls="wed-runs" aria-selected="false" type="button">执行批次</button><button id="wed-tab-checkin" role="tab" aria-controls="wed-checkin" aria-selected="false" type="button">连续打卡</button><button id="wed-tab-tasks" role="tab" aria-controls="wed-tasks" aria-selected="false" type="button"><span id="wed-task-label">领取任务</span> <span id="wed-task-count"></span></button></div><span id="wed-scope">全部账号</span></div>
+    <div id="wed-activity" role="tabpanel" aria-labelledby="wed-tab-activity">
+      <div class="wed-toolbar wed-activity-toolbar">
+        <div class="wed-schedule"><span id="wed-automatic" class="wed-automatic">读取调度状态…</span><span id="wed-opening">按计划时间执行</span></div>
+        <label id="wed-test-choice" hidden>测试计划<select id="wed-test-plan" aria-describedby="wed-test-help"></select></label>
+        <div class="wed-quick-actions">
+          <button id="wed-warmup" class="secondary" type="button" disabled>一键预热</button>
+          <button id="wed-test" class="primary" type="button" disabled aria-describedby="wed-test-help">一键测试</button>
+          <button id="wed-claim-now" class="primary" type="button" disabled>立即抢券</button>
+        </div>
+      </div>
+      <p id="wed-test-help" class="wed-checkin-rules">一键测试将在下一整分按所选计划真实领券，仅预热通过的号码参与，每号最多一次。正式任务提前 10 分钟和 5 分钟换票，最后 30 秒复核资格。</p>
+      <div class="wed-table-wrap"><table class="wed-table"><thead><tr><th>共享账号</th><th>活动状态</th><th>自动领取 · 北京时间</th><th>最近结果</th><th>操作</th></tr></thead><tbody id="wed-status-rows"><tr><td colspan="5" class="wed-empty">正在读取账号…</td></tr></tbody></table></div>
+      <section class="wed-diagnostics" aria-label="预热与测试记录"><h2>预热与测试记录</h2><div id="wed-diagnostics" aria-live="polite"></div></section>
+      <div class="wed-prizes-heading"><h2>我的奖品 <span id="wed-prize-count"></span></h2><span id="wed-prize-owner">选择账号后查看官方奖品记录</span></div><div class="wed-table-wrap"><table class="wed-table wed-prize-table"><thead><tr><th>奖品名称</th><th>领取时间 · 北京时间</th><th>状态</th></tr></thead><tbody id="wed-prizes"><tr><td colspan="3" class="wed-empty">点击账号或“查看奖品”，查看该账号已领取的奖品。</td></tr></tbody></table></div>
+    </div>
+    <div id="wed-checkin" role="tabpanel" aria-labelledby="wed-tab-checkin" hidden>
+      <div class="wed-toolbar"><span id="wed-checkin-plan" class="wed-automatic">每日自动打卡 · 全部有效账号</span><div class="wed-row-actions"><button id="wed-checkin-sign" class="primary" type="button" disabled>立即签到</button><button id="wed-checkin-refresh" class="secondary" type="button">查询进度</button><button id="wed-checkin-settings" class="secondary" type="button">自动打卡设置</button></div></div>
+      <p class="wed-checkin-rules">每月连续7天解锁8折话费券；断签重新累计，每月1日重置。第1天浏览页面，第3天邀请未活跃用户，第5天充值至少1元；其余天数自动打卡。邀请和付款在官方 APP 完成，满足条件后自动领券。</p>
+      <div class="wed-table-wrap"><table class="wed-table wed-checkin-table"><thead><tr><th>共享账号</th><th>连续进度</th><th>当日任务</th><th>本月8折券</th><th>最近结果</th><th>操作</th></tr></thead><tbody id="wed-checkin-rows"></tbody></table></div>
+    </div>
+    <div id="wed-tasks" role="tabpanel" aria-labelledby="wed-tab-tasks" hidden><div class="wed-toolbar"><div class="wed-filters" role="group" aria-label="任务状态筛选"><button type="button" data-wed-filter="all" class="selected">全部</button><button type="button" data-wed-filter="scheduled">待执行</button><button type="button" data-wed-filter="running">执行中</button><button type="button" data-wed-filter="attention">需处理</button><button type="button" data-wed-filter="ended">已结束</button></div><input id="wed-task-search" type="search" placeholder="搜索账号或执行结果" aria-label="搜索充值日任务"></div><div class="wed-selection" id="wed-legacy-controls"><label><input id="wed-select-all" type="checkbox">全选当前可停止的任务</label><div><span id="wed-selected-count">已选 0 项</span><button id="wed-stop-selected" class="secondary" type="button" disabled>停止本周所选</button></div></div><div class="wed-table-wrap"><table class="wed-table wed-task-table"><thead><tr><th aria-label="选择">选</th><th>执行账号</th><th>状态</th><th>执行计划 · 北京时间</th><th>执行进度</th><th>最近结果</th><th>操作</th></tr></thead><tbody id="wed-task-rows"></tbody></table></div></div>
+    <div id="wed-plans" role="tabpanel" aria-labelledby="wed-tab-plans" hidden>
+      <div class="wed-toolbar"><p id="wed-plan-mode" class="wed-note" role="status">正在读取计划</p><button id="wed-plan-new" type="button" class="primary" disabled>新增计划</button></div>
+      <p class="wed-checkin-rules">开始前 10 分钟首次换票，前 5 分钟再次换票，前 30 秒复核。仅最新核验通过的号码参与。一键测试将在下一整分真实领券，每号最多一次。预热和执行结果均通过 PushPlus 推送。</p>
+
+      <div class="wed-table-wrap"><table class="wed-table"><thead><tr><th>计划</th><th>启用</th><th>执行日期</th><th>开始 → 结束 · 北京时间</th><th>候选号码与频次</th><th>操作</th></tr></thead><tbody id="wed-plan-rows"></tbody></table></div>
+    </div>
+    <div id="wed-runs" role="tabpanel" aria-labelledby="wed-tab-runs" hidden>
+      <div class="wed-toolbar"><p class="wed-note">按批次保存预热结果与逐次业务响应。原固定任务仍可在“历史任务”查看。</p><button id="wed-runs-refresh" type="button" class="secondary">刷新记录</button></div>
+      <div class="wed-table-wrap"><table class="wed-table"><thead><tr><th>计划 / 批次</th><th>执行时间</th><th>状态</th><th>候选 / 提交次数</th><th>操作</th></tr></thead><tbody id="wed-run-rows"></tbody></table></div>
+      <div class="wed-toolbar"><button id="wed-runs-prev" type="button" class="secondary">上一页</button><span id="wed-runs-page"></span><button id="wed-runs-next" type="button" class="secondary">下一页</button></div>
+    </div>
+    <footer class="wed-footer"><span id="wed-sync">北京时间 · 正在同步…</span><span>每次执行前重新核对参与资格</span></footer>
+  </section>
+  </div>
+  </div>
+</main>
+<dialog id="wed-checkin-invite" aria-labelledby="wed-checkin-invite-title">
+  <div class="wed-dialog-heading"><div><h2 id="wed-checkin-invite-title">邀请好友助力</h2><p id="wed-checkin-invite-account"></p></div><button id="wed-checkin-invite-close" class="close quiet" type="button" aria-label="关闭邀请链接">×</button></div>
+  <p id="wed-checkin-invite-message" class="wed-note" role="status"></p>
+  <div id="wed-checkin-invite-content" class="wed-invite-content" hidden>
+    <label for="wed-checkin-invite-url">邀请链接</label>
+    <div class="wed-invite-field"><input id="wed-checkin-invite-url" type="url" readonly><button id="wed-checkin-invite-copy" class="secondary" type="button">复制链接</button></div>
+    <label for="wed-checkin-invite-command">邀请口令</label>
+    <div class="wed-invite-field"><textarea id="wed-checkin-invite-command" readonly rows="3"></textarea><button id="wed-checkin-command-copy" class="secondary" type="button">复制口令</button></div>
+
+  </div>
+</dialog>
+<dialog id="wed-detail" aria-labelledby="wed-detail-title"><div class="wed-dialog-heading"><div><h2 id="wed-detail-title">领取记录</h2><p id="wed-detail-summary"></p></div><button class="close quiet" type="button" data-wed-close aria-label="关闭领取记录">×</button></div><div id="wed-detail-history"></div></dialog>
+<dialog id="wed-stop" aria-labelledby="wed-stop-title"><form id="wed-stop-form"><div class="wed-dialog-heading"><h2 id="wed-stop-title">停止本周领取</h2><button class="close quiet" type="button" data-wed-close aria-label="关闭停止确认">×</button></div><p id="wed-stop-description"></p><p class="wed-note">停止后不再发起本周的后续请求，已发出的请求仍会记录结果。下周三自动恢复。</p><div class="wed-dialog-actions"><button class="secondary" type="button" data-wed-close>保留任务</button><button id="wed-stop-confirm" class="primary" type="submit">停止本周领取</button></div></form></dialog>
+
+<dialog id="wed-checkin-config" aria-labelledby="wed-checkin-config-title"><form id="wed-checkin-config-form"><div class="wed-dialog-heading"><h2 id="wed-checkin-config-title">连续打卡设置</h2><button class="close quiet" type="button" data-wed-close aria-label="关闭打卡设置">×</button></div><p class="wed-note">默认覆盖全部有效共享账号，新增或恢复登录后自动纳入。启动时间后补做未完成任务，已完成的不重复提交。</p><label class="wed-checkin-enable"><input id="wed-checkin-enabled" type="checkbox">开启每日自动打卡与满7天领奖</label><label class="wed-checkin-time" for="wed-checkin-time">每日开始时间 · 北京时间<input id="wed-checkin-time" type="time" required value="00:01"></label><p class="wed-note">临时失败间隔5分钟检查，单日最多5次；邀请、充值或不符合资格时停止当天自动尝试。</p><div class="wed-dialog-actions"><button class="secondary" type="button" data-wed-close>取消</button><button class="primary" type="submit">保存设置</button></div></form></dialog>
+
+<dialog id="wed-plan-dialog" aria-labelledby="wed-plan-title"><form id="wed-plan-form">
+  <div class="wed-dialog-heading"><h2 id="wed-plan-title">新增充值日计划</h2><button type="button" class="secondary" id="wed-plan-close" aria-label="关闭计划编辑">关闭</button></div>
+  <div class="wed-plan-fields">
+    <label>计划名称<input id="wed-plan-name" maxlength="60" required></label>
+    <label>执行日期<select id="wed-plan-kind"><option value="weekly">每周三</option><option value="date">指定周三日期</option></select></label>
+    <label id="wed-plan-date-wrap" hidden>指定日期<input id="wed-plan-date" type="date"></label>
+    <label class="wed-plan-toggle"><input id="wed-plan-enabled" type="checkbox" checked>启用计划</label>
+    <fieldset><legend>开始时间 · 北京时间</legend><div id="wed-plan-start" class="wed-time-fields"></div></fieldset>
+    <fieldset><legend>结束时间 · 北京时间</legend><div id="wed-plan-end" class="wed-time-fields"></div></fieldset>
+    <label>每号请求上限 · 次<input id="wed-plan-count" type="number" min="1" required></label>
+    <label>同号最短间隔 · 毫秒<input id="wed-plan-interval" type="number" max="60000" step="1" required></label>
+    <label class="wed-plan-toggle"><input id="wed-plan-auto" type="checkbox" checked><span id="wed-plan-auto-text">自动分配并发</span></label>
+    <label>同时请求上限<input id="wed-plan-concurrency" type="number" min="1" required></label>
+  </div>
+  <p id="wed-window" role="status"></p>
+  <div class="wed-toolbar"><strong id="wed-candidates">候选号码</strong><div class="wed-row-actions"><button id="wed-plan-all" type="button" class="secondary">全选已登录</button><button id="wed-plan-none" type="button" class="secondary">清空</button></div></div>
+  <div id="wed-plan-accounts" class="wed-plan-accounts"></div>
+  <p class="wed-note">仅本场预热通过的号码参与。遇到“活动火爆，请稍后重试”时，至少等待 1 秒再试，最晚到窗口结束。获券、访问受限、需验证或结果待确认时停止。<span id="wed-plan-replace"></span></p>
+<div class="wed-dialog-actions"><button id="wed-plan-save" class="primary" type="submit">保存计划</button></div>
+</form></dialog>
+<dialog id="wed-run-detail" aria-labelledby="wed-run-title"><div class="wed-dialog-heading"><h2 id="wed-run-title">批次记录</h2><button id="wed-run-close" type="button" class="secondary">关闭</button></div><p id="wed-run-summary" class="wed-note"></p><input id="wed-run-search" type="search" placeholder="筛选手机号后四位" aria-label="筛选本次批次的号码"><div id="wed-run-accounts"></div></dialog>

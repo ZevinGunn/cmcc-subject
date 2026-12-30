@@ -1,8 +1,9 @@
+import type { TracedApiResponse as ApiResp } from '../../shared/apiResponse.js'
 import crypto from 'node:crypto'
 import { Router, type Request, type Response } from 'express'
-import { isAdminRequest } from '../services/serviceLoginGuard.js'
-import { getAccountById, listAccountSummaries } from '../services/accountsStore.js'
-import { findCurrentUser, listUserAccountSummaries } from '../services/userAuthStore.js'
+import { fail } from './routeError.js'
+import { findLinkedAccount, orderAccess, type AccountAccess } from './accountAccess.js'
+import { getAccountById } from '../services/accountsStore.js'
 import { prepareAccountCocPackageSession } from '../services/accountCocPackageSession.js'
 import type { AccountRecord } from '../services/accountsStore.js'
 import {
@@ -21,73 +22,16 @@ import {
 
 const router = Router()
 
-type ApiResp<T> =
-  | { ok: true; data: T; requestId: string }
-  | { ok: false; message: string; errorCode: string; requestId: string }
-
-function fail(
-  res: Response,
-  status: number,
-  message: string,
-  requestId: string,
-  errorCode: string,
-): void {
-  res.status(status).json({ ok: false, message, errorCode, requestId })
-}
-
-type OrderAccess = {
-  ownerKey: string
-  isAdmin: boolean
-  userId?: string
-}
-
-async function resolveAccess(
-  req: Request,
-  res: Response,
-  requestId: string,
-): Promise<OrderAccess | null> {
-  if (isAdminRequest(req)) return { ownerKey: 'admin', isAdmin: true }
-  const user = await findCurrentUser(req)
-  if (!user) {
-    fail(res, 401, '请先登录账号中心', requestId, 'UNAUTHENTICATED')
-    return null
-  }
-  if (!user.permissions.businessOrder) {
-    fail(res, 403, '当前用户未开启业务订购权限', requestId, 'BUSINESS_ORDER_FORBIDDEN')
-    return null
-  }
-  return { ownerKey: `user:${user.id}`, isAdmin: false, userId: user.id }
-}
-
 async function requireSessionAccess(
   req: Request,
   res: Response,
   requestId: string,
   sessionId: string,
-): Promise<OrderAccess | null> {
-  const access = await resolveAccess(req, res, requestId)
+): Promise<AccountAccess | null> {
+  const access = await orderAccess.resolve(req, res, requestId)
   if (!access) return null
   assertBusinessOrderSessionAccess(sessionId, access.ownerKey)
   return access
-}
-
-function maskPhoneText(value: unknown): string {
-  return String(value || '').replace(/1\d{10}/g, (phone) => `${phone.slice(0, 3)}****${phone.slice(-4)}`)
-}
-
-function safeAccount(account: {
-  id: string
-  label?: string
-  phone?: string
-  phoneMasked?: string
-  displayPhone?: string
-}) {
-  return {
-    id: account.id,
-    label: maskPhoneText(account.label || account.phoneMasked || account.phone || '未命名账号'),
-    phoneMasked: maskPhoneText(account.phoneMasked || account.phone || ''),
-    displayPhone: maskPhoneText(account.displayPhone || account.phoneMasked || account.phone || ''),
-  }
 }
 
 function isValidPhone(value: string): boolean {
@@ -131,31 +75,19 @@ function handleError(res: Response, error: unknown, requestId: string): void {
 router.get('/defaults', async (req: Request, res: Response<ApiResp<unknown>>) => {
   const requestId = crypto.randomUUID()
   try {
-    if (!(await resolveAccess(req, res, requestId))) return
+    if (!(await orderAccess.resolve(req, res, requestId))) return
     res.json({ ok: true, data: BUSINESS_ORDER_DEFAULTS, requestId })
   } catch (error) {
     handleError(res, error, requestId)
   }
 })
 
-router.get('/accounts', async (req: Request, res: Response<ApiResp<unknown>>) => {
-  const requestId = crypto.randomUUID()
-  try {
-    const access = await resolveAccess(req, res, requestId)
-    if (!access) return
-    const accounts = access.isAdmin
-      ? await listAccountSummaries({ includeDisabled: false })
-      : await listUserAccountSummaries(String(access.userId))
-    res.json({ ok: true, data: { accounts: accounts.map(safeAccount) }, requestId })
-  } catch (error) {
-    handleError(res, error, requestId)
-  }
-})
+router.get('/accounts', orderAccess.accountList(handleError))
 
 router.post('/sessions', async (req: Request, res: Response<ApiResp<unknown>>) => {
   const requestId = crypto.randomUUID()
   try {
-    const access = await resolveAccess(req, res, requestId)
+    const access = await orderAccess.resolve(req, res, requestId)
     if (!access) return
     const accountId = String(req.body?.accountId || '').trim()
     let phone = String(req.body?.phone || '').trim()
@@ -169,8 +101,7 @@ router.post('/sessions', async (req: Request, res: Response<ApiResp<unknown>>) =
         accountRecord = account
         phone = String(account.phone || '').trim()
       } else {
-        const accounts = await listUserAccountSummaries(String(access.userId))
-        const account = accounts.find((item) => item.id === accountId)
+        const account = await findLinkedAccount(String(access.userId), accountId)
         if (!account) return fail(res, 403, '只能为当前用户关联账号办理业务', requestId, 'ACCOUNT_FORBIDDEN')
         accountRecord = await getAccountById(accountId)
         if (!accountRecord || accountRecord.disabledAt) {

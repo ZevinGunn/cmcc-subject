@@ -1,3 +1,4 @@
+import type { BasicApiResponse as ApiResp, BasicApiFailure as ApiErr } from '../../shared/apiResponse'
 import BrandLogo from '@/components/BrandLogo'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
@@ -17,13 +18,10 @@ import {
   X,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { text, readPath, readDeepString } from '@/lib/businessFields'
 import BusinessSearchDialog, { HighlightText, type BusinessSearchItem } from '@/components/BusinessSearchDialog'
 import { extractUpstreamHtmlError, formatUpstreamErrorMessage } from '../../shared/upstreamErrorMessage'
 import { businessUnsubscribeTimeLabel, businessUnsubscribeTimeOptions, resolveBusinessUnsubscribeTime } from '../../shared/businessUnsubscribeTime'
-
-type ApiOk<T> = { ok: true; data: T; message?: string; requestId?: string }
-type ApiErr = { ok: false; message: string; errorCode?: string; requestId?: string }
-type ApiResp<T> = ApiOk<T> | ApiErr
 
 type BusinessSession = {
   id: string
@@ -202,11 +200,6 @@ async function postJson<T>(url: string, body: unknown): Promise<ApiResp<T>> {
   }
 }
 
-function text(value: unknown, fallback = ''): string {
-  if (value === null || value === undefined || value === '') return fallback
-  return String(value)
-}
-
 function money(value: unknown): string {
   const raw = text(value)
   if (!raw) return '--'
@@ -217,40 +210,6 @@ function maskPhone(phone?: string): string {
   const raw = text(phone)
   if (/^\d{11}$/.test(raw)) return raw.replace(/(\d{3})\d{4}(\d{4})/, '$1****$2')
   return raw || '未登录'
-}
-
-function readPath(obj: Record<string, unknown>, keys: string[]): string {
-  for (const key of keys) {
-    const value = text(obj[key])
-    if (value) return value
-  }
-  return ''
-}
-
-function readDeepString(value: unknown, keys: string[]): string {
-  const seen = new Set<unknown>()
-  const walk = (node: unknown): string => {
-    if (!node || seen.has(node) || typeof node !== 'object') return ''
-    seen.add(node)
-    if (Array.isArray(node)) {
-      for (const item of node) {
-        const found = walk(item)
-        if (found) return found
-      }
-      return ''
-    }
-    const obj = node as Record<string, unknown>
-    for (const key of keys) {
-      const value = text(obj[key])
-      if (value) return value
-    }
-    for (const child of Object.values(obj)) {
-      const found = walk(child)
-      if (found) return found
-    }
-    return ''
-  }
-  return walk(value)
 }
 
 function businessName(item: BusinessItem): string {
@@ -313,60 +272,9 @@ function productPlanningId(item: BusinessItem): string {
   return readPath(item, ['productCode', 'productcode', 'product_code', 'productId', 'productID'])
 }
 
-function SkeletonBar({ className }: { className?: string }) {
-  return <div className={cn('h-4 rounded-full bg-gradient-to-r from-zinc-100 via-zinc-200 to-zinc-100 animate-pulse', className)} />
-}
-
-function BusinessQuerySkeleton() {
-  return (
-    <div className="space-y-3">
-      {[0, 1].map((item) => (
-        <article key={item} className="rounded-3xl bg-white px-5 py-6 shadow-[0_8px_28px_rgba(30,50,80,0.06)]">
-          <div className="space-y-5">
-            <SkeletonBar className="h-8 w-[66%] max-w-[400px]" />
-            <SkeletonBar className="h-5 w-[54%] max-w-[320px]" />
-            <SkeletonBar className="h-5 w-full" />
-            <SkeletonBar className="h-5 w-[67%] max-w-[400px]" />
-          </div>
-          <div className="mt-9 flex justify-end gap-4">
-            <SkeletonBar className="h-9 w-[22%] min-w-[88px]" />
-            <SkeletonBar className="h-9 w-[22%] min-w-[88px]" />
-          </div>
-        </article>
-      ))}
-    </div>
-  )
-}
-
-function findFirstString(value: unknown, keys: string[]): string {
-  const seen = new Set<unknown>()
-  const walk = (node: unknown): string => {
-    if (!node || seen.has(node) || typeof node !== 'object') return ''
-    seen.add(node)
-    if (Array.isArray(node)) {
-      for (const item of node) {
-        const found = walk(item)
-        if (found) return found
-      }
-      return ''
-    }
-    const obj = node as Record<string, unknown>
-    for (const key of keys) {
-      const value = text(obj[key])
-      if (value) return value
-    }
-    for (const child of Object.values(obj)) {
-      const found = walk(child)
-      if (found) return found
-    }
-    return ''
-  }
-  return walk(value)
-}
-
 function userLevelName(userInfo: unknown): string {
   return (
-    findFirstString(userInfo, [
+    readDeepString(userInfo, [
       'brandLevelName',
       'levelName',
       'custLevelName',
@@ -419,44 +327,18 @@ function explicitLevelName(value: unknown): string {
   return found === '全球通信息' ? '' : found
 }
 
-function firstDeepText(value: unknown, keys: string[]): string {
-  const seen = new Set<unknown>()
-  const walk = (node: unknown): string => {
-    if (!node || seen.has(node) || typeof node !== 'object') return ''
-    seen.add(node)
-    if (Array.isArray(node)) {
-      for (const item of node) {
-        const found = walk(item)
-        if (found) return found
-      }
-      return ''
-    }
-    const obj = node as Record<string, unknown>
-    for (const key of keys) {
-      const value = text(obj[key])
-      if (value) return value
-    }
-    for (const child of Object.values(obj)) {
-      const found = walk(child)
-      if (found) return found
-    }
-    return ''
-  }
-  return walk(value)
-}
-
 function broadbandNo(item?: BroadbandAccount | null): string {
   if (!item) return ''
   return (
     item.broadbandNo ||
-    firstDeepText(item, ['busiID', 'broadbandNo', 'broadbandNum', 'broadBandNum', 'bandNum', 'kdNum', 'account', 'acctNo', 'userNo']) ||
+    readDeepString(item, ['busiID', 'broadbandNo', 'broadbandNum', 'broadBandNum', 'bandNum', 'kdNum', 'account', 'acctNo', 'userNo']) ||
     ''
   )
 }
 
 function broadbandAddress(item?: BroadbandAccount | null): string {
   if (!item) return ''
-  return item.address || firstDeepText(item, ['busiValue', 'address', 'installAddr', 'installAddress', 'addr', 'userAddr']) || ''
+  return item.address || readDeepString(item, ['busiValue', 'address', 'installAddr', 'installAddress', 'addr', 'userAddr']) || ''
 }
 
 function broadbandMaskedAddress(item?: BroadbandAccount | null): string {
@@ -471,9 +353,9 @@ function broadbandMaskedAddress(item?: BroadbandAccount | null): string {
 function normalizeBroadbandPlan(item: Record<string, unknown>, index = 0): BroadbandAccount {
   const no =
     readPath(item, ['busiID', 'broadbandNo', 'broadbandNum', 'broadBandNum', 'bandNum', 'kdNum', 'account', 'acctNo', 'userNo']) ||
-    firstDeepText(item, ['busiID', 'broadbandNo', 'broadbandNum', 'broadBandNum', 'bandNum', 'kdNum']) ||
+    readDeepString(item, ['busiID', 'broadbandNo', 'broadbandNum', 'broadBandNum', 'bandNum', 'kdNum']) ||
     `宽带${index + 1}`
-  const address = readPath(item, ['busiValue', 'address', 'installAddr', 'installAddress', 'addr', 'userAddr']) || firstDeepText(item, ['busiValue'])
+  const address = readPath(item, ['busiValue', 'address', 'installAddr', 'installAddress', 'addr', 'userAddr']) || readDeepString(item, ['busiValue'])
   const id = readPath(item, ['id', 'broadbandId', 'userId', 'instanceId']) || no
   return {
     ...item,
@@ -2293,7 +2175,7 @@ export default function BusinessQueryAdmin() {
                   </button>
                   <span className="rounded-md bg-white/18 px-1.5 py-0.5 text-[13px] font-extrabold">安装地址</span>
                   <div className="col-span-2 min-w-0 text-[15px] font-bold leading-6">
-                    <div>{firstDeepText(selectedBroadband, ['regionName', 'areaName', 'cityName']) || '吕梁'}</div>
+                    <div>{readDeepString(selectedBroadband, ['regionName', 'areaName', 'cityName']) || '吕梁'}</div>
                     <div className="break-all">{broadbandMaskedAddress(selectedBroadband)}</div>
                   </div>
                 </div>
@@ -2316,11 +2198,9 @@ export default function BusinessQueryAdmin() {
             ))}
           </div>
 
-          {loading === 'business' ? (
-            <BusinessQuerySkeleton />
-          ) : businessItems.length > 0 ? (
-            <div className="space-y-2">
-              {businessItems.map((item, index) => {
+          {loading === 'business' || businessItems.length > 0 ? (
+            <div className="space-y-2" aria-busy={loading === 'business'}>
+              {loading !== 'business' && businessItems.map((item, index) => {
                 const status = businessStatus(item)
                 const quitTime = unsubscribeTime(item)
                 const expired = isExpiredBusiness(item)
@@ -2434,14 +2314,9 @@ export default function BusinessQueryAdmin() {
                 <X className="h-6 w-6" />
               </button>
             </div>
-            {loading === 'broadbandPlans' ? (
-              <div className="space-y-3">
-                <SkeletonBar className="h-20 w-full rounded-xl" />
-                <SkeletonBar className="h-20 w-full rounded-xl" />
-              </div>
-            ) : broadbandPlans.length > 0 ? (
-              <div className="space-y-3">
-                {broadbandPlans.map((plan) => {
+            {loading === 'broadbandPlans' || broadbandPlans.length > 0 ? (
+              <div className="space-y-3" aria-busy={loading === 'broadbandPlans'}>
+                {loading !== 'broadbandPlans' && broadbandPlans.map((plan) => {
                   const active = plan.id === selectedBroadband?.id
                   return (
                     <button
@@ -2459,7 +2334,7 @@ export default function BusinessQueryAdmin() {
                       ) : null}
                       <div className="text-[22px] font-extrabold leading-7 text-zinc-800">{broadbandNo(plan)}</div>
                       <div className="mt-1 text-[16px] font-semibold leading-6 text-zinc-500">
-                        {firstDeepText(plan, ['regionName', 'areaName', 'cityName']) || '吕梁'}
+                        {readDeepString(plan, ['regionName', 'areaName', 'cityName']) || '吕梁'}
                       </div>
                       <div className="mt-1 break-all text-[15px] font-semibold leading-6 text-zinc-500">{broadbandMaskedAddress(plan)}</div>
                     </button>
@@ -2658,14 +2533,8 @@ export default function BusinessQueryAdmin() {
                 ) : null}
               </button>
             </div>
-            <div className="scrollbar-none min-h-0 flex-1 overflow-y-auto pb-4">
-              {loading === 'myPackage' && !myPackageData ? (
-                <div className="space-y-4 pt-4">
-                  <SkeletonBar className="h-16 w-full rounded-xl" />
-                  <SkeletonBar className="h-7 w-[70%]" />
-                  <SkeletonBar className="h-7 w-[52%]" />
-                </div>
-              ) : packageError && !myPackageData ? (
+            <div aria-busy={loading === 'myPackage'} className="scrollbar-none min-h-0 flex-1 overflow-y-auto pb-4">
+              {packageError && !myPackageData ? (
                 <div className="rounded-2xl bg-rose-50 px-4 py-5 text-[16px] leading-7 text-rose-600">{packageError}</div>
               ) : packageActiveTab === 'detail' ? (
                 <div className="pt-3">
@@ -2679,7 +2548,7 @@ export default function BusinessQueryAdmin() {
                         </div>
                       ))
                     ) : (
-                      <div className="py-10 text-center text-[16px] text-zinc-400">暂无套餐说明</div>
+                      <div hidden={loading === 'myPackage'} className="py-10 text-center text-[16px] text-zinc-400">暂无套餐说明</div>
                     )}
                   </div>
                 </div>
@@ -2724,7 +2593,7 @@ export default function BusinessQueryAdmin() {
                       )
                     })
                   ) : (
-                    <div className="py-16 text-center text-[16px] text-zinc-400">暂无套餐合约</div>
+                    <div hidden={loading === 'myPackage'} className="py-16 text-center text-[16px] text-zinc-400">暂无套餐合约</div>
                   )}
                 </div>
               )}

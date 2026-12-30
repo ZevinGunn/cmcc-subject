@@ -34,6 +34,12 @@ backups
 .vite
 /generated/prisma
 
+# 独立灵犀工作台的运行环境与加密数据
+.workspace/
+integrations/lingxi-workspace/**/__pycache__/
+integrations/lingxi-activities/**/__pycache__/
+
+
 # 本地抓包、压缩包与临时备份
 *.[hH][aA][rR]
 *.[zZ][iI][pP]

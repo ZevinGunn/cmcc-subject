@@ -1,3 +1,4 @@
+import type { BasicApiResponse as ApiResp } from '../../shared/apiResponse'
 import BrandLogo from '@/components/BrandLogo'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
@@ -15,10 +16,6 @@ import {
 import { cn } from '@/lib/utils'
 import MessageDialog, { type MessageDialogState } from '@/components/MessageDialog'
 import BusinessSearchDialog, { HighlightText, type BusinessSearchItem } from '@/components/BusinessSearchDialog'
-
-type ApiResp<T> =
-  | { ok: true; data: T; message?: string; requestId?: string }
-  | { ok: false; message: string; errorCode?: string; requestId?: string }
 
 type ShopSession = {
   id: string

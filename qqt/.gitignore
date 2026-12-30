@@ -3,3 +3,14 @@ backend/node_modules/
 qqt-cmicrwx/frontend/node_modules/
 qqt-cmicrwx/node_modules/
 qqt-res.cmicrwx.cn/node_modules/
+frontend/dist/
+frontend/dist.bak-*/
+backend/logs/
+qqt-cmicrwx/backend/logs/
+Scripts.zip
+node_modules/
+qqt-cmicrwx/
+qqt-res.cmicrwx.cn/
+qqt.cmicrwx.cn/
+www.cmpassport.com/
+lf3-data.volccdn.com/

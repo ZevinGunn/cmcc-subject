@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import {randomBytes} from 'node:crypto';
-import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {mkdtempSync,writeFileSync,rmSync,statSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {workspaceSession,createSmsLimiter} from '../server/public-session.js';
-import {createPublicApp} from '../server/public-app.js';
+import {createPublicApp,assertPublicRuntimeOwner} from '../server/public-app.js';
 import {Accounts} from '../server/accounts.js';
 import {Ledger} from '../server/ledger.js';
 import {redirectShanxi} from '../../project-manager/shanxi-gateway.js';
@@ -74,4 +74,45 @@ test('old project address redirects pages only and never replays SMS or orders',
   assert.equal((await fetch(base+'/api/state')).status,410);
   assert.equal((await fetch(base+'/api/order/submit',{method:'POST',redirect:'manual'})).status,410);
  }finally{await stop(server);}
+});
+
+test('cached account initialization failure cannot block public HTML or assets',async()=>{
+ const directory=mkdtempSync(path.join(os.tmpdir(),'shanxi-cache-failure-'));
+ writeFileSync(path.join(directory,'index.html'),'<!doctype html><title>晋速办</title>');
+ writeFileSync(path.join(directory,'app.js'),'console.log("fixture")');
+ const server=http.createServer(),port=await listen(server);
+ let attempts=0,restored=false;
+ const actual=createPublicApp({key:randomBytes(32),directory,dist:directory,port,makeService:dir=>{
+  attempts++;
+  if(!restored)throw Object.assign(new Error('private-cache-detail'),{code:'EACCES'});
+  return new Accounts(()=>({close:async()=>{}}),new Ledger(dir));
+ }});
+ server.on('request',actual.app);
+ const base='http://127.0.0.1:'+port;
+ try{
+  const page=await fetch(base+'/');
+  assert.equal(page.status,200);assert.match(await page.text(),/晋速办/);
+  assert.ok(page.headers.get('content-security-policy'));
+  const cookie=page.headers.get('set-cookie').split(';')[0];
+  assert.equal((await fetch(base+'/app.js',{headers:{cookie}})).status,200);
+  assert.equal(attempts,0);
+  const failed=await fetch(base+'/api/state',{headers:{cookie}});
+  assert.equal(failed.status,503);
+  const body=await failed.json();assert.equal(body.error.code,'CACHE_UNAVAILABLE');
+  assert.ok(!JSON.stringify(body).includes('private-cache-detail'));
+  assert.equal((await fetch(base+'/',{headers:{cookie}})).status,200);
+  restored=true;
+  const recovered=await fetch(base+'/api/state',{headers:{cookie}});
+  assert.equal(recovered.status,200);
+  assert.equal((await recovered.json()).accounts.length,0);
+ }finally{await stop(server);await actual.close();rmSync(directory,{recursive:true,force:true});}
+});
+
+test('public runtime refuses a different process owner before opening cached account keys',()=>{
+ const directory=mkdtempSync(path.join(os.tmpdir(),'shanxi-owner-'));
+ try{
+  const uid=statSync(directory).uid;
+  assert.doesNotThrow(()=>assertPublicRuntimeOwner(directory,uid));
+  assert.throws(()=>assertPublicRuntimeOwner(directory,uid+1),/归属与进程用户不一致/);
+ }finally{rmSync(directory,{recursive:true,force:true});}
 });

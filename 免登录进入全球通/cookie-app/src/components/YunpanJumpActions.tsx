@@ -18,12 +18,12 @@ export default function YunpanJumpActions({ accountId, publicLinkId, apiFetch = 
     const timer = window.setTimeout(() => { setPending(null); setMessage('链接已放置较久，请重新生成') }, 120000)
     return () => window.clearTimeout(timer)
   }, [pending])
-  async function generate(target: 'global' | 'cloudphone' | 'capp' | 'refresh' | 'cmcc' | 'cmcc-link') {
+  async function generate(target: 'global' | 'xingdong' | 'cloudphone' | 'capp' | 'refresh' | 'cmcc' | 'cmcc-link') {
     if (disabled || busyRef.current) return
     busyRef.current = true
     setBusy(target); setMessage(''); setPending(null)
     try {
-      const suffix = target === 'global' ? 'qqt/sso-link' : target === 'refresh' ? 'qqt/token'
+      const suffix = target === 'global' || target === 'xingdong' ? 'qqt/sso-link' : target === 'refresh' ? 'qqt/token'
         : target === 'cmcc' ? 'qqt/10086' : target === 'cmcc-link' ? 'qqt/10086-link' : 'yunpan/business-link'
       const query = publicLinkId ? '?publicLinkId=' + encodeURIComponent(publicLinkId) : ''
       const response = await apiFetch(`/api/accounts/${encodeURIComponent(accountId)}/${suffix}${query}`, {
@@ -32,9 +32,9 @@ export default function YunpanJumpActions({ accountId, publicLinkId, apiFetch = 
       if (!response.ok || !data.ok) throw new Error(data.message || '操作失败，请稍后重试')
       if (target === 'refresh' || target === 'cmcc') { setMessage(target === 'cmcc' ? '10086 CK 已置换，身份及查询验证通过' : '全球通 Token 已更新'); await onUpdated?.(); return }
       const url = new URL(data.data?.ssoUrl)
-      const host = { global: 'qqt.cmicrwx.cn', cloudphone: 'cloud.139.com', capp: 'capp.139.com', 'cmcc-link': 'wx.10086.cn' }[target]
+      const host = { global: 'qqt.cmicrwx.cn', xingdong: 'qqt.cmicrwx.cn', cloudphone: 'cloud.139.com', capp: 'capp.139.com', 'cmcc-link': 'wx.10086.cn' }[target]
       if (url.protocol !== 'https:' || url.hostname !== host || url.port || url.username || url.password) throw new Error('跳转地址无效')
-      setPending({ url: url.toString(), destination: { global: '全球通专区', cloudphone: '云手机', capp: '云应用', 'cmcc-link': '10086' }[target], at: Date.now() })
+      setPending({ url: url.toString(), destination: { global: '全球通专区', xingdong: '全球通星动日', cloudphone: '云手机', capp: '云应用', 'cmcc-link': '10086' }[target], at: Date.now() })
     } catch (error) { setMessage(error instanceof Error ? error.message : '操作失败，请稍后重试') }
     finally { setBusy(''); busyRef.current = false }
   }
@@ -47,6 +47,7 @@ export default function YunpanJumpActions({ accountId, publicLinkId, apiFetch = 
     <div className="flex flex-wrap gap-1.5">
       {([
         ...(includeGlobal ? [{ target: 'global' as const, label: '全球通专区' }] : []),
+        ...(includeGlobal ? [{ target: 'xingdong' as const, label: '全球通星动日' }] : []),
         ...(canRefreshGlobal ? [{ target: 'refresh' as const, label: '置换全球通 Token' }] : []),
         { target: 'cmcc' as const, label: '置换 10086 CK' },
         { target: 'cmcc-link' as const, label: '跳转 10086' },

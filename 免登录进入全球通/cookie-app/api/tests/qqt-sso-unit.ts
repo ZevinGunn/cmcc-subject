@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { issueQqtBusinessTicket, issueAccountQqtTicket, isQqtTokenAuthenticated, collect10086CookieByQqtTicket, buildQqt10086Url, buildAccountCloudLink, QqtTicketEmpty, __test__ } from '../services/qqtSso.js'
 import { YunpanAuthenticationExpired } from '../services/yunpan10086.js'
 import { recover10086CookieByYunpan, shouldRecover10086CookieByYunpan } from '../services/cmccCookieRecovery.js'
+import { buildAccountQqtZoneLink } from '../services/qqtZoneLink.js'
 import { createSsoCookieMeta, type AccountRecord } from '../services/accountsStoreDb.js'
 import type { HttpResponse, httpsRequestText } from '../services/cmccHttp.js'
 
@@ -9,10 +10,89 @@ const phone = '13800000000'
 const expiry = new Date(Date.now() + 90 * 60_000).toUTCString()
 const response = (bodyText = '', statusCode = 200, headers: HttpResponse['headers'] = {}): HttpResponse =>
   ({ bodyText, statusCode, headers, bodyBuffer: Buffer.from(bodyText) })
-const record: AccountRecord = { id: 'sso-mock-only', phone, qqtAccessToken: 'mock-global', cookie: 'old-cookie',
+const record: AccountRecord = { id: 'sso-mock-only', phone, qqtAccessToken: 'mock-global', qqtSessionCookie: 'access_token=mock-global; JSESSIONID=mock-session', cookie: 'old-cookie',
   createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   yunpanSession: { account: phone, completeAccount: phone, authorization: 'mock-only-authorization' },
   lastLoginMethod: 'yunpan' }
+
+for (const scenario of ['valid-10086', 'expired-10086', 'rejected-10086', 'invalid-marked-10086',
+  'both-expired', 'no-credentials', '10086-only', 'yunpan-only', 'network-fallback',
+  'network-with-expired-yunpan', 'yunpan-network', 'link-fallback', 'disabled'] as const) {
+  const order: string[] = []
+  const expired = ['expired-10086', 'both-expired', 'network-with-expired-yunpan'].includes(scenario)
+  const rec = { ...record,
+    cookie: ['no-credentials', 'yunpan-only'].includes(scenario) ? undefined : record.cookie,
+    cookieExpireAt: expired ? '2020-01-01T00:00:00.000Z' : new Date(Date.now() + 3600000).toISOString(),
+    cookieInvalidAt: scenario === 'invalid-marked-10086' ? new Date().toISOString() : undefined,
+    yunpanSession: ['no-credentials', '10086-only'].includes(scenario) ? undefined : record.yunpanSession,
+    disabledAt: scenario === 'disabled' ? new Date().toISOString() : undefined,
+  }
+  const result = await buildAccountQqtZoneLink(rec, {
+    validate10086: async cookie => {
+      order.push('validate-10086')
+      assert.equal(cookie, record.cookie)
+      if (scenario.startsWith('network-')) throw new Error('mock DNS failure')
+      if (scenario === 'rejected-10086') return { ok: false, status: 302 }
+      return { ok: true, status: 200, cookie: 'refreshed-mock-cookie', cookieUpdated: true }
+    },
+    build10086: async args => {
+      order.push('10086-link')
+      assert.equal(args.cmccCookie, 'refreshed-mock-cookie')
+      if (scenario === 'link-fallback') return { ok: false, status: 503 }
+      return { ok: true, ssoUrl: 'https://qqt.cmicrwx.cn/?token=mock-cmcc-ticket' }
+    },
+    buildYunpan: async (_rec, target) => {
+      order.push('yunpan-link')
+      assert.equal(target, 'zone')
+      if (['both-expired', 'network-with-expired-yunpan'].includes(scenario)) throw new YunpanAuthenticationExpired()
+      if (scenario === 'yunpan-network') throw new Error('mock timeout')
+      return { ssoUrl: 'https://qqt.cmicrwx.cn/?token=mock-cloud-ticket', source: 'fresh-yunpan-sso', generatedAt: '', target }
+    },
+  })
+  if (['valid-10086', 'expired-10086', 'invalid-marked-10086', 'yunpan-only', 'rejected-10086', 'network-fallback', 'link-fallback'].includes(scenario)) {
+    assert.equal(result.source, 'fresh-yunpan-sso')
+    assert.deepEqual(order, ['yunpan-link'], '云盘会话有效时应优先签发当前 QQT 目标票据')
+  } else if (scenario === '10086-only') {
+    assert.equal(result.source, 'fresh-cmcc-sso')
+    assert.deepEqual(order, ['validate-10086', '10086-link'], '没有云盘会话时保留 10086 回退链路')
+  } else if (scenario === 'yunpan-network') {
+    assert.equal(result.source, 'fresh-cmcc-sso')
+    assert.deepEqual(order, ['yunpan-link', 'validate-10086', '10086-link'])
+  } else if (scenario === 'disabled') {
+    assert.equal(result.status, 403)
+    assert.deepEqual(order, [])
+  } else if (['both-expired', 'network-with-expired-yunpan'].includes(scenario)) {
+    assert.equal(result.ok, false)
+    assert.equal(result.status, 410)
+    assert.equal(result.errorCode, 'YUNPAN_SESSION_EXPIRED')
+  } else if (scenario === 'no-credentials') {
+    assert.equal(result.ok, false)
+    assert.equal(result.status, 410)
+    assert.equal(result.errorCode, 'COOKIE_INVALID')
+  } else {
+    assert.equal(result.ok, false)
+    assert.equal(result.status, 502)
+    assert.equal(result.errorCode, 'UPSTREAM_ERROR', 'An upstream failure must not be reported as CK expiry')
+  }
+}
+
+{
+  const order: string[] = []
+  const result = await buildAccountQqtZoneLink(record, 'xingdong', {
+    validate10086: async () => ({ ok: true, status: 200, cookie: 'refreshed-mock-cookie', cookieUpdated: true }),
+    build10086: async () => {
+      order.push('10086-link')
+      return { ok: true, ssoUrl: 'https://qqt.cmicrwx.cn/2016tyjf/xhmqqthy/new/ssoTokenLogin.action?token=mock-cmcc-ticket&backUrl=old' }
+    },
+    buildYunpan: async () => {
+      order.push('yunpan-link')
+      return { ssoUrl: 'https://qqt.cmicrwx.cn/2016tyjf/xhmqqthy/new/ssoTokenLogin.action?token=mock-cloud-ticket&targetSourceId=001191&enableShare=1&backUrl=https%3A%2F%2Fqqt.cmicrwx.cn%2F2016tyjf%2Fxdractivity%3FsspId%3D66050', source: 'fresh-yunpan-sso', generatedAt: '', target: 'xingdong' }
+    },
+  })
+  assert.equal(result.source, 'fresh-yunpan-sso')
+  assert.equal(new URL(result.ssoUrl!).searchParams.get('backUrl'), 'https://qqt.cmicrwx.cn/2016tyjf/xdractivity?sspId=66050')
+  assert.deepEqual(order, ['yunpan-link'])
+}
 
 let calls: Parameters<typeof httpsRequestText>[0][] = []
 let queue: HttpResponse[] = []
@@ -104,6 +184,18 @@ for (const payload of [{ status: '1', msg: '已登录' }, { status: '0', msg: '�
   else assert.equal(await isQqtTokenAuthenticated('mock-global', request), payload.status === '1')
 }
 
+// 从全球通适配器先加载，保留对外导出、请求参数、网络错误与未确认状态。
+const transportFailure = new Error('mock network failure')
+await assert.rejects(isQqtTokenAuthenticated('mock-token', async args => {
+  assert.equal(args.method, 'GET')
+  assert.equal(args.timeoutMs, 12000)
+  assert.equal(args.headers?.Cookie, 'access_token=mock-token')
+  assert.equal(args.headers?.['X-Requested-With'], 'XMLHttpRequest')
+  assert.equal(args.url, 'https://qqt.cmicrwx.cn/2016tyjf/xhmqqthy/checkLoginStatus.action')
+  assert.equal(args.headers?.Referer, 'https://qqt.cmicrwx.cn/2016tyjf/xhmqqthy/res/wap/xdrNormal.html')
+  throw transportFailure
+}), (error: unknown) => error === transportFailure)
+
 const home = (identity = phone) => response(`var user = ${JSON.stringify({ telephone: identity, csrf: 'mock-csrf' })}; var serverTime = 1;`)
 const issuedCookies = response('', 302, { location: '/website/spa/main/newHome', 'set-cookie': [
   `shareToken=mock-share; path=/; expires=${expiry}; httponly`, `d.sid=mock-sid; path=/; expires=${expiry}; httponly`,
@@ -131,7 +223,7 @@ await assert.rejects(collect10086CookieByQqtTicket({ ticket: 'mock', phone }, { 
 queue = [response('', 302, { location: 'https://evil.example/?token=mock' })]
 await assert.rejects(collect10086CookieByQqtTicket({ ticket: 'mock', phone }, { request, activate }), /非官方/)
 for (const url of ['http://wx.10086.cn/', 'https://wx.10086.cn.evil.example/', 'https://user:password@wx.10086.cn/', 'https://wx.10086.cn:444/']) assert.throws(() => __test__.assertWxUrl(url))
-queue = Array.from({ length: 4 }, () => issuedCookies)
+queue = Array.from({ length: 7 }, () => issuedCookies)
 await assert.rejects(collect10086CookieByQqtTicket({ ticket: 'mock', phone }, { request, activate }), /跳转异常/)
 queue = [home(), home()]
 await assert.rejects(collect10086CookieByQqtTicket({ ticket: 'mock', phone }, { request, activate }), /未下发/)

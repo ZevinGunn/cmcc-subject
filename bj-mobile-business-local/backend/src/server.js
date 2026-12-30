@@ -13,6 +13,7 @@ import customOrdersRouter from './routes/customOrders.js'
 import shopBusinessRouter from './routes/shopBusiness.js'
 import quickOrdersRouter from './routes/quickOrders.js'
 import { createRequestId, logEvent, logFile } from './utils/logger.js'
+import { closeAllPortalBrowsers } from './services/wafClient.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const frontendDist = path.resolve(__dirname, '../../frontend/dist')
@@ -102,7 +103,7 @@ app.use((req, res, next) => {
 })
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, data: { service: 'bj-mobile-business-local' } })
+  res.json({ ok: true, data: { service: 'bj-mobile-business-local', portalProtocolVersion: '2026-11-15-standard-chrome-sso-v2', trafficDoublingVersion: '2026-11-15-hcllff26-manual-v2' } })
 })
 
 app.post('/api/logs/frontend', (req, res) => {
@@ -149,6 +150,14 @@ app.use((err, _req, res, _next) => {
   })
 })
 
-app.listen(config.port, () => {
+const server = app.listen(config.port, () => {
   console.log(`BJ Mobile business local API listening on http://127.0.0.1:${config.port}`)
 })
+
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.once(signal, async () => {
+    server.close()
+    await closeAllPortalBrowsers()
+    process.exit(0)
+  })
+}

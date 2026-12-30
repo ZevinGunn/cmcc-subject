@@ -35,10 +35,15 @@ export type AccountRecord = {
   newHomeUrl?: string
   qqtAccessToken?: string
   qqtAccessTokenCheckedAt?: string
+  /** 全球通 SSO 建立后由 qqt.cmicrwx.cn 下发的会话 Cookie。仅用于后续业务换票。 */
+  qqtSessionCookie?: string
   yunpanSession?: YunpanSessionRecord
   yunpanSessionUpdatedAt?: string
   cmccAppCookie?: string
   cmccAppCookieUpdatedAt?: string
+  /** 原生中国移动 App 会话 Cookie，和 CMCC 业务 Cookie 分开保存。 */
+  cmccNativeAppCookie?: string
+  cmccNativeAppCookieUpdatedAt?: string
   aigouSession?: AigouSessionRecord
   aigouSessionUpdatedAt?: string
   cocPackageSessions?: CocPackageSessionMap
@@ -63,7 +68,7 @@ export type AccountRecord = {
   updatedAt: string
 }
 
-export type AccountLoginMethod = 'cmcc_sms' | 'cmcc_qr' | 'yunpan' | 'manual_cookie'
+export type AccountLoginMethod = 'cmcc_sms' | 'cmcc_qr' | 'yunpan' | 'manual_cookie' | 'app_token'
 export type AccountCookieSource = 'sms' | 'qr' | 'yunpan' | 'manual' | 'qqt_sso'
 
 export type AccountLoginMeta = {
@@ -72,6 +77,9 @@ export type AccountLoginMeta = {
   cookieSource?: AccountCookieSource
   cookieExpireAt?: string
   cookieTtlSeconds?: number
+  cmccNativeAppCookie?: string
+  cmccNativeAppCookieUpdatedAt?: string
+  qqtSessionCookie?: string
 }
 
 export type YunpanSessionRecord = {
@@ -122,6 +130,7 @@ export type AccountSummary = {
   displayPhone?: string
   hasCookie: boolean
   cookieUpdatedAt?: string
+  cookieCheckedAt?: string
   cookieInvalidAt?: string
   cookieInvalidReason?: string
   lastLoginMethod?: AccountLoginMethod
@@ -141,6 +150,8 @@ export type AccountSummary = {
   yunpanSessionInvalidAt?: string
   hasCmccAppCookie?: boolean
   cmccAppCookieUpdatedAt?: string
+  hasCmccNativeAppCookie?: boolean
+  cmccNativeAppCookieUpdatedAt?: string
   hasAigouSession?: boolean
   aigouSessionUpdatedAt?: string
   hasBuildingBricksSession?: boolean
@@ -384,7 +395,7 @@ function parseEncryptedLoginMeta(value?: string | null): AccountLoginMeta | unde
         : undefined
     return {
       lastLoginMethod:
-        method === 'cmcc_sms' || method === 'cmcc_qr' || method === 'yunpan' || method === 'manual_cookie'
+        method === 'cmcc_sms' || method === 'cmcc_qr' || method === 'yunpan' || method === 'manual_cookie' || method === 'app_token'
           ? method
           : undefined,
       lastLoginAt,
@@ -394,6 +405,9 @@ function parseEncryptedLoginMeta(value?: string | null): AccountLoginMeta | unde
           : undefined,
       cookieExpireAt,
       cookieTtlSeconds: ttl,
+      cmccNativeAppCookie: typeof obj.cmccNativeAppCookie === 'string' ? obj.cmccNativeAppCookie : undefined,
+      cmccNativeAppCookieUpdatedAt:
+        typeof obj.cmccNativeAppCookieUpdatedAt === 'string' ? obj.cmccNativeAppCookieUpdatedAt : undefined,
     }
   } catch {
     return undefined
@@ -458,6 +472,9 @@ function applyCredentialRow(
     cookieSource: loginMeta?.cookieSource,
     cookieExpireAt: loginMeta?.cookieExpireAt,
     cookieTtlSeconds: loginMeta?.cookieTtlSeconds,
+    cmccNativeAppCookie: loginMeta?.cmccNativeAppCookie,
+    cmccNativeAppCookieUpdatedAt: loginMeta?.cmccNativeAppCookieUpdatedAt,
+    qqtSessionCookie: loginMeta?.qqtSessionCookie,
   }
 }
 
@@ -549,8 +566,10 @@ async function getCredentialWriteBase(
 }
 
 export function toAccountSummary(rec: AccountRecord): AccountSummary {
-  const inferredLoginMethod =
-    rec.lastLoginMethod || (rec.yunpanSession?.authorization ? 'yunpan' : undefined)
+  const inferredLoginMethod = rec.lastLoginMethod ?? (
+    rec.cookieSource === 'sms' ? 'cmcc_sms' : rec.cookieSource === 'qr' ? 'cmcc_qr' :
+    rec.cookieSource === 'manual' ? 'manual_cookie' : rec.yunpanSession?.authorization ? 'yunpan' : undefined
+  )
   const inferredCookieSource =
     rec.cookieSource
   const inferredCookieExpireAt =
@@ -565,6 +584,7 @@ export function toAccountSummary(rec: AccountRecord): AccountSummary {
     hasCookie: Boolean(rec.cookie),
     cookieUpdatedAt: rec.cookieUpdatedAt,
     cookieInvalidAt: rec.cookieInvalidAt,
+    cookieCheckedAt: rec.cookieCheckedAt,
     cookieInvalidReason: rec.cookieInvalidReason,
     lastLoginMethod: inferredLoginMethod,
     lastLoginAt: rec.lastLoginAt,
@@ -584,6 +604,8 @@ export function toAccountSummary(rec: AccountRecord): AccountSummary {
     yunpanSessionInvalidAt: rec.yunpanSession?.invalidAt,
     hasCmccAppCookie: Boolean(rec.cmccAppCookie),
     cmccAppCookieUpdatedAt: rec.cmccAppCookieUpdatedAt,
+    hasCmccNativeAppCookie: Boolean(rec.cmccNativeAppCookie),
+    cmccNativeAppCookieUpdatedAt: rec.cmccNativeAppCookieUpdatedAt,
     hasAigouSession: Boolean(rec.aigouSession),
     aigouSessionUpdatedAt: rec.aigouSessionUpdatedAt,
     hasBuildingBricksSession: Boolean(rec.cocPackageSessions?.building_bricks),
@@ -1033,7 +1055,7 @@ export async function recordAccountYunpanVerification(rec: AccountRecord, valid:
       dateIso(credential.yunpanSessionUpdatedAt) !== rec.yunpanSessionUpdatedAt) return
   const checkedAt = nowIso()
   await dependencies.compareAndSwapYunpanSession(rec.id, credential.yunpanSessionEnc,
-    encryptJson({ ...session, checkedAt, invalidAt: valid ? undefined : checkedAt }))
+    encryptJson({ ...session, checkedAt: valid ? checkedAt : session.checkedAt, invalidAt: valid ? undefined : checkedAt }))
 }
 
 export async function setAccountCmccAppCookie(args: {
@@ -1054,6 +1076,46 @@ export async function setAccountCmccAppCookie(args: {
     where: { id: args.id },
     data: { updatedAt: now },
   })
+  return hydrateAccount(mapDbToAccount(row))
+}
+
+/**
+ * 保存中国移动 App 原生会话 Cookie。
+ *
+ * 该凭据不能写入 cookieEnc/cmccAppCookieEnc：前者是网页 10086 会话，后者
+ * 是 CMCC 业务会话。放入 loginMetaEnc 仅作为加密私有凭据存储，toAccountSummary
+ * 不会回显其内容。
+ */
+export async function setAccountCmccNativeAppCookie(args: {
+  id: string
+  cookie: string
+}): Promise<AccountRecord> {
+  const prisma = getPrisma()
+  const existing = await prisma.account.findUnique({ where: { id: args.id } })
+  if (!existing) throw new Error('NOT_FOUND')
+  const credential = await getEncryptedCredentialRow(args.id)
+  const previous = parseEncryptedLoginMeta(credential?.loginMetaEnc)
+  const now = new Date()
+  await upsertEncryptedCredentialRow({
+    ...(credential ? credentialWriteFromRow(credential) : credentialWriteFromLegacy({
+      id: args.id,
+      cookieEnc: null,
+      cookieUpdatedAt: null,
+      cookieCheckedAt: null,
+      cookieInvalidAt: null,
+      cookieInvalidReason: null,
+      requestHeadersEnc: null,
+      newHomeUrlEnc: null,
+      qqtAccessTokenEnc: null,
+      qqtAccessTokenCheckedAt: null,
+    })),
+    loginMetaEnc: encryptJson({
+      ...previous,
+      cmccNativeAppCookie: args.cookie,
+      cmccNativeAppCookieUpdatedAt: now.toISOString(),
+    }),
+  })
+  const row = await prisma.account.update({ where: { id: args.id }, data: { updatedAt: now } })
   return hydrateAccount(mapDbToAccount(row))
 }
 
@@ -1156,17 +1218,16 @@ export async function clearAccountCookie(args: { id: string; reason?: string }):
     ...credentialBase,
     cookieEnc: null,
     cookieUpdatedAt: null,
-    cookieCheckedAt: null,
+    cookieCheckedAt: credentialBase.cookieCheckedAt,
     cookieInvalidAt: now,
     cookieInvalidReason: reason,
-    loginMetaEnc: null,
+    loginMetaEnc: credentialBase.loginMetaEnc,
   })
   const row = await prisma.account.update({
     where: { id: args.id },
     data: {
       cookieEnc: null,
       cookieUpdatedAt: null,
-      cookieCheckedAt: null,
       cookieInvalidAt: now,
       cookieInvalidReason: reason,
     },
@@ -1174,7 +1235,11 @@ export async function clearAccountCookie(args: { id: string; reason?: string }):
   return hydrateAccount(mapDbToAccount(row))
 }
 
-export async function setAccountQqtToken(args: { id: string; qqtAccessToken?: string }): Promise<AccountRecord> {
+export async function setAccountQqtToken(args: {
+  id: string
+  qqtAccessToken?: string
+  qqtSessionCookie?: string | null
+}): Promise<AccountRecord> {
   const prisma = getPrisma()
   const existing = await prisma.account.findUnique({ where: { id: args.id } })
   if (!existing) throw new Error('NOT_FOUND')
@@ -1184,10 +1249,18 @@ export async function setAccountQqtToken(args: { id: string; qqtAccessToken?: st
     ? maybeEncryptString(args.qqtAccessToken)
     : null
   const qqtAccessTokenCheckedAt = args.qqtAccessToken ? now : null
+  const previousMeta = parseEncryptedLoginMeta(credentialBase.loginMetaEnc)
+  const qqtSessionCookie = args.qqtAccessToken
+    ? (args.qqtSessionCookie === undefined ? previousMeta?.qqtSessionCookie : args.qqtSessionCookie || undefined)
+    : undefined
   await upsertEncryptedCredentialRow({
     ...credentialBase,
     qqtAccessTokenEnc,
     qqtAccessTokenCheckedAt,
+    loginMetaEnc: encryptJson({
+      ...previousMeta,
+      qqtSessionCookie,
+    }),
   })
   const row = await prisma.account.update({
     where: { id: args.id },

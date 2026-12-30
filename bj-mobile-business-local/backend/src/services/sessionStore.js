@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { closePortalBrowser } from './wafClient.js'
 
 const SESSION_TTL_MS = 60 * 60 * 1000
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -19,6 +20,7 @@ function cleanup() {
   for (const [id, session] of sessions) {
     if (session.updatedAt < cutoff) {
       sessions.delete(id)
+      void closePortalBrowser(id)
       changed = true
     }
   }
@@ -113,6 +115,7 @@ export function getSession(id) {
 
 export function deleteSession(id) {
   sessions.delete(String(id || ''))
+  void closePortalBrowser(String(id || ''))
   saveSessions()
 }
 

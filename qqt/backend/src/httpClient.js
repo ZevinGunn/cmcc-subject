@@ -13,13 +13,14 @@ const DEFAULT_HEADERS = {
 };
 
 export async function proxyRequest(path, options = {}) {
-  const url = `${TARGET_BASE}${path}`;
+  const { base = TARGET_BASE, ...fetchOptions } = options;
+  const url = `${base}${path}`;
   const headers = {
     ...DEFAULT_HEADERS,
-    ...(options.headers || {}),
+    ...(fetchOptions.headers || {}),
   };
   const resp = await fetch(url, {
-    ...options,
+    ...fetchOptions,
     headers,
   });
   const cookies = resp.headers.raw()["set-cookie"] || [];

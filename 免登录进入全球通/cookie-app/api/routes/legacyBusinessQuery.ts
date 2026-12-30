@@ -36,11 +36,12 @@ router.post('/accounts/:id/prepare', async (req, res) => {
     const data = await withLegacyAccountLock(id, async () => {
       // Imported native/legacy credentials stay within this isolated session;
       // maintenance must not overwrite them with a WX/QQT channel cookie.
-      const usable = legacyCookie || appToken ? { ok: true, cookie: legacyCookie || permitted.account.cookie, message: '' }
+      const nativeAppCookie = permitted.account.cmccNativeAppCookie || ''
+      const usable = legacyCookie || appToken || nativeAppCookie ? { ok: true, cookie: legacyCookie || permitted.account.cookie || nativeAppCookie, message: '' }
         : await ensureUsable10086Cookie({ rec: permitted.account, allowRecentSkip: true, windowMin: 5, clearOnYunpanFailure: false })
       if (!usable.ok || (!usable.cookie && !appToken)) throw new LegacyBusinessError(usable.message || '10086 CK 已失效，请重新登录', 'COOKIE_INVALID', 410)
       const session = await createLegacySession({ accountId: id, phone: permitted.account.phone, cookie: usable.cookie || '',
-        appCookie: legacyCookie || permitted.account.cmccAppCookie, appToken })
+        appCookie: legacyCookie || nativeAppCookie || permitted.account.cmccAppCookie, appToken })
       return { session: publicLegacySession(session), label: permitted.account.label || '', canUnsubscribe: permitted.canUnsubscribe }
     })
     res.json({ ok: true, data, requestId })

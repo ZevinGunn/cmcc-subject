@@ -23,6 +23,11 @@ const router = createRouter({
       name: "desktop",
       component: () => import("@/views/DesktopView.vue"),
     },
+    {
+      path: "/lounge",
+      name: "lounge",
+      component: () => import("@/views/Lounge.vue"),
+    },
     // 兜底：其他所有路径都跳转到首页（防止死循环）
     {
       path: "/:pathMatch(.*)*",

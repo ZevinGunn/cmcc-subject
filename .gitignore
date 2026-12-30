@@ -107,3 +107,16 @@ target/
 /docs/**/_work/
 
 build/
+
+# 公开源码快照保留受版本管理的依赖锁，排除运行数据和本地副本。
+!package-lock.json
+/architecture/.reports/
+/caiyun/
+/cmcc_workspace/
+/outputs/
+/免登录进入全球通/cookie-app/api/tests/.tmp/
+/免登录进入全球通/cookie-app/data/
+/cmcc-notice/data/cache.json
+/qqt/frontend/vite.config.ts.timestamp-*.mjs
+/qqtlocal-rights/go-worker/go-worker
+/qqtlocal-rights/java-worker/dependency-reduced-pom.xml

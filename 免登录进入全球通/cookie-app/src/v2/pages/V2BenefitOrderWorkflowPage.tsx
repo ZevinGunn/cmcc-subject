@@ -1,3 +1,4 @@
+import { copyWithTextarea } from '@/lib/clipboard'
 import PhoneInput from '@/components/PhoneInput'
 import {
   AlertTriangle,
@@ -18,6 +19,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
 import SsoNavigationDialog from '@/components/SsoNavigationDialog'
+import PanelMessage from '../components/PanelMessage'
 import V2BusinessTierDialog from '../components/V2BusinessTierDialog'
 import V2ConfirmDialog from '../components/V2ConfirmDialog'
 import V2SearchableAccountSelect from '../components/V2SearchableAccountSelect'
@@ -74,14 +76,7 @@ async function copyText(value: string): Promise<void> {
     await navigator.clipboard.writeText(value)
     return
   }
-  const textarea = document.createElement('textarea')
-  textarea.value = value
-  textarea.style.position = 'fixed'
-  textarea.style.opacity = '0'
-  document.body.appendChild(textarea)
-  textarea.select()
-  const copied = document.execCommand('copy')
-  textarea.remove()
+  const copied = copyWithTextarea(value)
   if (!copied) throw new Error('COPY_FAILED')
 }
 
@@ -389,12 +384,7 @@ export default function V2BenefitOrderWorkflowPage({
           )
         }}
       />
-      {error ? (
-        <div role="alert" className="flex items-start gap-2 border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span className="break-words">{error}</span>
-        </div>
-      ) : null}
+      <PanelMessage type="error" text={error} />
 
       {session && (workflow === 'premium_membership' || workflow === 'lucky_bag') ? (
         <div className="flex flex-wrap items-center justify-between gap-2 border-y border-zinc-200 bg-zinc-50 px-4 py-2.5 sm:px-5">

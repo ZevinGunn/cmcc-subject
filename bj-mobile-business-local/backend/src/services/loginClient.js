@@ -4,6 +4,7 @@ import net from 'node:net'
 import { encodeForm, normalizeBase64Maybe, parseJsonMaybeBase64, requestWithJar } from '../utils/http.js'
 import { logEvent } from '../utils/logger.js'
 import { rsaEncryptLogin } from './cryptoService.js'
+import { closePortalBrowser, ensureWafToken } from './wafClient.js'
 
 function loginReferer() {
   return `${config.loginOrigin}/html/bj/touch.html?channelID=${config.channelId}&backUrl=${encodeURIComponent(
@@ -37,56 +38,6 @@ function portalCheckLoginUrl(session) {
   return `${base}?backUrl=${encodeURIComponent(config.backUrl)}&artifact=${encodeURIComponent(
     session.artifact,
   )}`
-}
-
-function portalTouchLoginUrl(session, strategy = 'harTouch') {
-  const artifact = encodeURIComponent(session.artifact)
-  const backUrl = encodeURIComponent(config.backUrl)
-  if (strategy === 'ssoArtifact') {
-    return `${config.portalOrigin}/nwt/sso/touchLogin?artifact=${artifact}&authType=ssoArtifact&backUrl=${backUrl}&touch=touch`
-  }
-  if (strategy === 'checkLoginRoute') {
-    return `${config.portalOrigin}/nwt/sso/touchLogin?artifact=${artifact}&backUrl=${backUrl}&touch=&tklogin=`
-  }
-  return `${config.portalOrigin}/nwt/sso/touchLogin?artifact=${artifact}&backUrl=${backUrl}&touch=touch`
-}
-
-function portalTouchLoginHeaders(session) {
-  return {
-    'User-Agent': config.userAgent,
-    Accept: 'application/json, text/plain, */*',
-    'Content-Type': 'application/x-www-form-urlencoded;charset=utf-8',
-    Origin: config.portalOrigin,
-    Referer: `${config.portalOrigin}/nwt/portal/checkLogin?backUrl=${encodeURIComponent(
-      config.backUrl,
-    )}&artifact=${encodeURIComponent(session.artifact)}`,
-  }
-}
-
-function parsePortalTouchLoginBody(data) {
-  try {
-    return typeof data === 'string' ? JSON.parse(data) : data
-  } catch {
-    return data
-  }
-}
-
-function hasPortalAccessToken(raw) {
-  return Boolean(raw && typeof raw === 'object' && raw.access_token)
-}
-
-function summarizePortalTouchLogin(raw) {
-  if (raw && typeof raw === 'object') {
-    return {
-      hasAccessToken: Boolean(raw.access_token),
-      hasRefreshToken: Boolean(raw.refresh_token),
-      expires_in: raw.expires_in || '',
-      name: raw.name || '',
-      keys: Object.keys(raw).slice(0, 20),
-    }
-  }
-  const text = String(raw || '')
-  return text.length > 500 ? `${text.slice(0, 500)}...[TRUNCATED len=${text.length}]` : text
 }
 
 function portalHost() {
@@ -155,11 +106,6 @@ function isTlsHandshakeDisconnect(error) {
   return message.includes('Client network socket disconnected before secure TLS connection was established')
 }
 
-function isPortalNetworkAttempt(attempt) {
-  const text = JSON.stringify(attempt?.raw || {})
-  return attempt?.status === 0 && (text.includes('ECONNRESET') || text.includes('TLS') || text.includes('network socket'))
-}
-
 export async function checkPortalReachability() {
   const diagnostics = await resolvePortalHost()
   const timeout = config.portalReachabilityTimeoutMs
@@ -194,52 +140,6 @@ export async function checkPortalReachability() {
       raw,
       message: portalNetworkMessage(diagnostics, message),
       errorCode: isTlsHandshakeDisconnect(error) ? 'PORTAL_TLS_UNREACHABLE' : 'PORTAL_UNREACHABLE',
-    }
-  }
-}
-
-async function tryPortalTouchLogin(session, { includeCookies, strategy }) {
-  const url = portalTouchLoginUrl(session, strategy)
-  await logEvent('login:portalTouchLogin:start', {
-    sessionId: session.id,
-    url,
-    includeCookies,
-    strategy,
-  })
-  try {
-    const res = await requestWithJar({
-      jar: session.jar,
-      url,
-      method: 'POST',
-      headers: portalTouchLoginHeaders(session),
-      data: '',
-      includeCookies,
-      timeout: config.portalTouchLoginTimeoutMs,
-      maxAttempts: 2,
-    })
-    const raw = parsePortalTouchLoginBody(res.data)
-    await logEvent('login:portalTouchLogin:done', {
-      sessionId: session.id,
-      includeCookies,
-      strategy,
-      status: res.status,
-      location: res.headers?.location || '',
-      raw: summarizePortalTouchLogin(raw),
-    })
-    return { ok: res.status >= 200 && res.status < 300 && hasPortalAccessToken(raw), res, raw }
-  } catch (error) {
-    await logEvent('login:portalTouchLogin:error', {
-      sessionId: session.id,
-      includeCookies,
-      strategy,
-      url,
-      code: error?.code || '',
-      message: error instanceof Error ? error.message : String(error),
-    })
-    return {
-      ok: false,
-      error,
-      raw: { error: error instanceof Error ? error.message : String(error), code: error?.code || '' },
     }
   }
 }
@@ -434,6 +334,17 @@ export async function touchLogin(session, { phone, code }) {
   const raw = parseJsonMaybeBase64(res.data)
   const ok = raw?.result === '0' && raw?.artifact
   if (ok) {
+    await closePortalBrowser(session.id)
+    session.accessToken = ''
+    session.refreshToken = ''
+    session.accessTokenExpireAt = 0
+    session.portalKey = ''
+    session.dataToken = ''
+    session.replayVersion = 0
+    session.wafToken = ''
+    session.wafHeaderToken = ''
+    session.userInfo = null
+    session.portalBusinessPageWarmed = false
     session.artifact = raw.artifact
     session.assertAcceptURL = raw.assertAcceptURL || ''
   }
@@ -557,67 +468,13 @@ export async function exchangePortalToken(session) {
   if (!session.artifact) {
     return { ok: false, message: '缺少 artifact，请先登录', errorCode: 'MISSING_ARTIFACT' }
   }
-  const checkLogin = await visitPortalCheckLogin(session)
-  const attempts = []
-  const strategies = ['ssoArtifact', 'harTouch', 'checkLoginRoute']
-  let selected = null
-  for (const strategy of strategies) {
-    const withoutCookies = await tryPortalTouchLogin(session, { includeCookies: false, strategy })
-    attempts.push({
-      strategy,
-      includeCookies: false,
-      ok: withoutCookies.ok,
-      status: withoutCookies.res?.status || 0,
-      raw: summarizePortalTouchLogin(withoutCookies.raw),
-    })
-    if (withoutCookies.ok) {
-      selected = withoutCookies
-      break
-    }
-  }
-
-  if (!selected) {
-    for (const strategy of strategies) {
-      const withCookies = await tryPortalTouchLogin(session, { includeCookies: true, strategy })
-      attempts.push({
-        strategy,
-        includeCookies: true,
-        ok: withCookies.ok,
-        status: withCookies.res?.status || 0,
-        raw: summarizePortalTouchLogin(withCookies.raw),
-      })
-      if (withCookies.ok) {
-        selected = withCookies
-        break
-      }
-    }
-  }
-  selected ||= { ok: false, raw: attempts.at(-1)?.raw || '', res: null }
-
-  const raw = selected.raw
-  const res = selected.res
-  const ok = selected.ok
-  if (ok) {
-    session.accessToken = raw.access_token
-    session.refreshToken = raw.refresh_token || ''
-    session.accessTokenExpireAt = Date.now() + Number(raw.expires_in || 0) * 1000
-    await warmPortalBusinessPage(session)
-  }
-  const networkAttempts = attempts.length > 0 && attempts.every(isPortalNetworkAttempt)
-  const message = networkAttempts
-    ? portalNetworkMessage(await resolvePortalHost(), attempts.at(-1)?.raw?.error || '')
-    : '门户 token 换取失败：touchLogin 未返回 access_token'
+  const result = await ensureWafToken(session)
+  const ok = result.ok && Boolean(session.accessToken)
   return {
+    ...result,
     ok,
-    data: { hasToken: ok, name: raw?.name || '' },
-    raw: {
-      checkLogin: checkLogin.raw,
-      touchLogin: summarizePortalTouchLogin(raw),
-      attempts,
-      businessPage: session.portalBusinessPageStatus,
-      status: res?.status || 0,
-    },
-    message: ok ? '' : message,
-    errorCode: ok ? '' : networkAttempts ? 'PORTAL_TLS_UNREACHABLE' : 'PORTAL_TOKEN_FAILED',
+    data: { hasToken: ok },
+    message: ok ? '' : result.message || '门户 SSO 未返回 access_token',
+    errorCode: ok ? '' : result.errorCode || 'PORTAL_TOKEN_FAILED',
   }
 }

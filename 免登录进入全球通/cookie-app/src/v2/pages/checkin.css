@@ -1,0 +1,59 @@
+.checkin-report { container-type: inline-size; padding: 0 20px 12px; font-size: 14px; color: var(--ink); font-variant-numeric: tabular-nums; }
+.checkin-hub { container-type: inline-size; min-width: 0; }
+.checkin-hub > .ant-tabs > .ant-tabs-nav { margin-bottom: 12px; }
+.checkin-shortcuts { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.checkin-hub .ant-tabs-extra-content a { display: inline-flex; align-items: center; min-height: 36px; color: var(--brand); }
+.checkin-updated { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.checkin-updated .ant-btn { font-size: 12px; gap: 4px; min-height: 32px; }
+.checkin-tools,
+.checkin-actions, .checkin-actions button, .checkin-state { display: flex; align-items: center; gap: 8px; }
+.checkin-tools { justify-content: space-between; flex-wrap: wrap; padding-block: 16px; }
+.checkin-report small, .checkin-log time { display: block; font-size: 12px; color: var(--muted); }
+.checkin-report a, .checkin-actions button:not(.ant-btn) { display: inline-flex; align-items: center; min-height: 36px; color: var(--brand); }
+.checkin-report .ant-empty { margin: 36px auto; }
+.checkin-tools [role=group] { display: flex; gap: 4px; }
+.checkin-tools [role=group] button { min-height: 36px; padding: 0 10px; border-radius: 6px; color: #55647d; }
+.checkin-tools button[aria-pressed=true] { color: #1855ce; background: #edf4ff; }
+.checkin-tools .ant-input-affix-wrapper { max-width: 230px; min-height: 36px; }
+.checkin-row { display: grid; align-items: center; grid-template-columns: minmax(195px, 1.6fr) .75fr 1.15fr 1fr minmax(166px, auto); gap: 12px; padding: 16px 0; border-top: 1px solid var(--line); }
+.checkin-row small { margin-bottom: 3px; }
+.checkin-identity { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
+.checkin-identity strong { font-weight: 600; font-size: 15px; }
+.checkin-identity small { width: 100%; margin-bottom: 0; }
+.checkin-state { font-size: 13px; gap: 4px; color: #596880; }
+.checkin-state[data-state=signed] { color: #06754d; }
+.checkin-state[data-state=unsigned] { color: #98510d; }
+.checkin-actions { justify-content: flex-end; gap: 14px; }
+.checkin-actions button { gap: 3px; }
+.checkin-actions button[aria-expanded=true] svg { transform: rotate(180deg); }
+.checkin-log { background: #f6f8fb; border-radius: 6px; padding: 6px 12px; margin-bottom: 14px; max-height: 280px; overflow: auto; }
+.checkin-log > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 18px; padding-block: 7px; font-size: 13px; }
+.checkin-log > div + div { border-top: 1px solid var(--line); }
+@container (max-width: 860px) {
+  .checkin-row { grid-template-columns: 1fr 1.25fr 1fr; }
+  .checkin-identity { grid-column: 1 / 3; }
+  .checkin-actions { grid-column: 3; grid-row: 1; }
+}
+@container (max-width: 620px) {
+  .checkin-tools .ant-input-affix-wrapper { max-width: none; }
+  .checkin-tools [role=group] { width: 100%; justify-content: space-between; }
+  .checkin-tools [role=group] button { padding: 0 4px; font-size: 13px; min-height: 40px; }
+  .checkin-shortcuts { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 6px; }
+  .checkin-shortcuts .ant-btn { font-size: 13px; padding-inline: 4px; height: 38px; gap: 2px; }
+  .checkin-tools { padding-block: 12px; }
+  .checkin-identity, .checkin-actions { grid-column: 1 / -1; }
+  .checkin-row { gap: 10px; font-size: 13px; grid-template-columns: .8fr 1.25fr 1fr; padding-block: 14px; }
+  .checkin-actions { grid-row: auto; justify-content: flex-start; }
+  .checkin-actions .ant-btn { height: 38px; }
+}
+@container (max-width: 340px) {
+  .checkin-shortcuts { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .checkin-hub .ant-tabs-tab, .checkin-hub .ant-tabs-extra-content a { font-size: 13px; }
+  .checkin-updated .ant-btn { padding: 0; }
+}
+@container (max-width: 310px) {
+  .checkin-tools [role=group] { display: grid; grid-template-columns: repeat(2,1fr); }
+  .checkin-row { grid-template-columns: 1fr 1fr; }
+  .checkin-row > div:nth-child(4) { grid-column: 1 / -1; }
+}
+@media (max-width: 600px) { .checkin-report { padding-inline: 12px; } }

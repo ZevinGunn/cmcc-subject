@@ -9,6 +9,14 @@ test('内部导航严格限制协议、域名与凭证，拒绝伪装域名和�
 });
 test('工具目录覆盖部署清单中的全部公网项目，别名可用且关闭的入口不扩大权限', () => {
   const inventory = require('../../project-manager/services.json');
+  const publicOrigins = new Set(inventory.services
+    .filter(source => source.exposure === 'public')
+    .flatMap(source => source.domains.map(host => `https://${host}`)));
+  const serviceOrigins = new Set(config.services.map(service => new URL(service.url).origin));
+  assert.deepEqual(new Set([...serviceOrigins, ...config.aliases]), publicOrigins);
+  assert.equal(new Set(config.aliases).size, config.aliases.length);
+  assert.equal(config.origin, new URL(serviceURL('mobile')).origin);
+  assert.equal(config.services[0].id, 'mobile', '安卓专属链接复用首个工具');
   const ids = new Set();
   for (const service of config.services) {
     assert.ok(!ids.has(service.id)); ids.add(service.id);
@@ -35,4 +43,10 @@ test('专属链接仅保留必要参数，不携带混入的重定向或 token',
   assert.equal(invitationURL('https://home.1008086.xyz/app/cmcc-public/?link=fixture_123'), 'https://home.1008086.xyz/public?link=fixture_123');
   for (const value of ['', 'abc', 'https://evil.test/public?link=fixture_123', 'http://home.1008086.xyz/public?link=fixture_123', 'https://home.1008086.xyz/other?link=fixture_123', 'fixture_123\n<html>']) assert.throws(() => invitationURL(value));
   assert.throws(() => serviceURL('unknown'));
+});
+
+test('桌面数字快捷键保留原工具映射', () => {
+  assert.deepEqual(config.services.slice(0, 9).map(item => item.id), [
+    'mobile', 'bmcc', 'bjcmcc', 'puzzle', 'starbucks', 'rights', 'qqt', 'qqtlocal', 'contracts',
+  ]);
 });

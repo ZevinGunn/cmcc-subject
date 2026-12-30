@@ -1,4 +1,6 @@
-// Verified against 星动日.zip / components/lottery/index.js (September/October 2026).
+// September/October: 星动日.zip / components/lottery/index.js.
+// November: official qqt-res.cmicrwx.cn/.../components/lottery/index.js, fetched 2026-11-06.
+// SHA-256: 04d85eeb61938b4b1acdb9633fcb8888f095b86ea9d4241a2092653c65a9f57f
 // Keep the campaign window explicit: task numbers are not stable across campaigns.
 export type BlindBoxTask = {
   number: number
@@ -11,21 +13,31 @@ export type BlindBoxTask = {
   completedAt?: number
 }
 
+const taskDefinitions = {
+  travel: { name: '浏览全球通商旅礼遇页面', url: 'https://qqt.cmicrwx.cn/2016tyjf/qqtxly/new/ssoTokenLogin.action?backUrl=https%3A//qqt.cmicrwx.cn/2016tyjf/qqtxly/res/wap/index.html%3FsspId%3D74193' },
+  running: { name: '浏览逐马计划页面', url: 'https://sports.migudm.cn/zmjh/pages/index/index?sc=ZPVKRW-DQ300021&sourceid=012012' },
+  cloud: { name: '浏览尊享云页面', url: 'https://mrp.mcloud.139.com/portal/cloudCircle/index.html?path=caiyunviporder&sourceid=1009&enableShare=1' },
+}
+
+// Array position is the official completeTask.number (one-based), not display order.
+const monthlyTasks: Record<string, Array<[keyof typeof taskDefinitions, string]>> = {
+  '2026-09': [['running', '01'], ['cloud', '01'], ['travel', '26']],
+  '2026-10': [['travel', '01'], ['running', '01'], ['cloud', '26']],
+  '2026-11': [['cloud', '01'], ['travel', '01'], ['running', '26']],
+}
+
 export function blindBoxCampaign(now = new Date()) {
   const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(now)
   const month = date.slice(0, 7)
-  const known = month === '2026-09' || month === '2026-10'
-  const october = month === '2026-10'
+  const schedule = monthlyTasks[month]
+  const known = schedule !== undefined
   const day = Number(date.slice(8, 10))
-  const catalog = [
-    { number: october ? 1 : 3, name: '浏览全球通商旅礼遇页面', opensAt: october ? '2026-10-01' : '2026-09-26', url: 'https://qqt.cmicrwx.cn/2016tyjf/qqtxly/new/ssoTokenLogin.action?backUrl=https%3A//qqt.cmicrwx.cn/2016tyjf/qqtxly/res/wap/index.html%3FsspId%3D74193' },
-    { number: october ? 2 : 1, name: '浏览逐马计划页面', opensAt: `${month}-01`, url: 'https://sports.migudm.cn/zmjh/pages/index/index?sc=ZPVKRW-DQ300021&sourceid=012012' },
-    { number: october ? 3 : 2, name: '浏览尊享云页面', opensAt: october ? '2026-10-26' : '2026-09-01', url: 'https://mrp.mcloud.139.com/portal/cloudCircle/index.html?path=caiyunviporder&sourceid=1009&enableShare=1' },
-  ]
-  return { month, known, drawLimit: day < 26 ? 2 : 3, tasks: known ? catalog.sort((a, b) => a.number - b.number).map((task) => ({
-    ...task, available: date >= task.opensAt,
-    unavailableReason: date < task.opensAt ? `${task.opensAt.slice(5).replace('-', '月')}日开放` : undefined,
-  })) : [] }
+  const tasks = (schedule || []).map(([key, opensOn], index) => {
+    const opensAt = `${month}-${opensOn}`
+    return { ...taskDefinitions[key], number: index + 1, opensAt, available: date >= opensAt,
+      unavailableReason: date < opensAt ? `${opensAt.slice(5).replace('-', '月')}日开放` : undefined }
+  })
+  return { month, known, drawLimit: day < 26 ? 2 : 3, tasks }
 }
 
 export function mergeBlindBoxTasks(rawTasks: unknown[], now = new Date()): BlindBoxTask[] {

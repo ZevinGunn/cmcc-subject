@@ -1,0 +1,14 @@
+.activity-workspace-back { display: block; padding: 10px 16px; color: #1d4ed8; background: #fff; border-bottom: 1px solid #e4e4e7; font: 14px system-ui; text-decoration: none; position: sticky; top: 0; z-index: 100; }
+html[data-cookie-panel=true] { --ws-sidebar: 0px; --ws-topbar: 0px; scrollbar-gutter: auto; background: #fff; }
+html[data-cookie-panel=true] body.workspace-app { padding: 0 !important; min-height: 100dvh; background: #fff; }
+html[data-cookie-panel=true] :is(.workspace-nav, .workspace-topbar, .workspace-nav-shade, .activity-workspace-back) { display: none !important; }
+html[data-cookie-panel=true] body.workspace-app > :is(.portal-shell, .shell, .task-shell, .activity-shell) { padding: 16px; max-width: none; }
+html[data-cookie-panel=true] .workspace-app :is([class*="-heading"], .manager-intro, .portal-header) h1 { display: none; }
+html[data-cookie-panel=true] .workspace-app :is(.heading, .page-heading, .manager-intro) { margin-bottom: 16px; }
+html[data-cookie-panel=true] .account-shell :is(.portal-header, .portal-footer, .manager-note) { display: none; }
+html[data-cookie-panel=true] .account-shell .login-panel { padding: 12px; }
+html[data-cookie-panel=true] .activity-account-login { padding: 12px; }
+html[data-cookie-panel=true] .account-shell .manager-grid { display: block; }
+@media (max-width: 575px) {
+  html[data-cookie-panel=true] body.workspace-app > :is(.portal-shell, .shell, .task-shell, .activity-shell) { padding: 10px; }
+}

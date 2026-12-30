@@ -42,6 +42,7 @@ defineExpose({edit,create});
    <fieldset :disabled="busy"><legend>订购与查询接口</legend><div class="form-grid">
     <label>接口入口<select v-model="draft.scope"><option value="act">act · 活动入口</option><option value="market">market · 营销入口</option></select></label>
     <label>订购相对路径 *<input v-model="draft.orderPath" :required="draft.status!=='draft'" placeholder="qqt5ga/submitPrcOrder" maxlength="160"/></label>
+    <label>订购协议<select v-model="draft.orderProtocol"><option value="encrypted">官方加密请求</option><option value="plain">明文业务请求</option></select></label>
     <label>资格查询模式<select v-model="draft.queryMode"><option value="qqt5ga">原 5G-A 资格解释</option><option value="generic">通用查询 · 手动核对结果</option><option value="none">不查询 · 显式尝试办理</option></select></label>
     <label>查询相对路径<input v-model="draft.queryPath" :required="draft.queryMode!=='none'&&draft.status!=='draft'" placeholder="qqt5ga/qryUserQualification" maxlength="160"/></label>
     <label>订购额外参数 · JSON<textarea class="json-input" v-model="orderJson" rows="6" spellcheck="false"/></label>

@@ -1,6 +1,9 @@
+import { usePendingSso } from '@/hooks/usePendingSso'
+import { copyText } from '@/lib/clipboard'
+import type { BasicApiResponse as ApiResp, BasicApiFailure as ApiErr } from '../../shared/apiResponse'
 import BrandLogo from '@/components/BrandLogo'
 import YunpanJumpActions from '@/components/YunpanJumpActions'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   AlertTriangle,
@@ -19,10 +22,6 @@ import {
 import { cn } from '@/lib/utils'
 import SsoNavigationDialog from '@/components/SsoNavigationDialog'
 import CallbackAppointmentDialog, { type CallbackAccount } from '@/components/CallbackAppointmentDialog'
-
-type ApiOk<T> = { ok: true; data: T; message?: string; requestId?: string }
-type ApiErr = { ok: false; message: string; errorCode?: string; requestId?: string }
-type ApiResp<T> = ApiOk<T> | ApiErr
 
 type ManagedUser = {
   id: string
@@ -94,11 +93,6 @@ type AccountSummary = {
   disabledAt?: string
 }
 
-type YunpanSsoLinkResult = {
-  ssoUrl: string
-  ssoToken: string
-}
-
 type AigouSsoLinkResult = {
   ssoUrl: string
 }
@@ -151,23 +145,6 @@ async function postJson<T>(url: string, body: unknown): Promise<ApiResp<T>> {
   return (await res.json()) as ApiResp<T>
 }
 
-async function copyText(text: string): Promise<void> {
-  if (!text) return
-  if (navigator.clipboard && window.isSecureContext) {
-    await navigator.clipboard.writeText(text)
-    return
-  }
-  const textarea = document.createElement('textarea')
-  textarea.value = text
-  textarea.style.position = 'fixed'
-  textarea.style.opacity = '0'
-  document.body.appendChild(textarea)
-  textarea.focus()
-  textarea.select()
-  document.execCommand('copy')
-  document.body.removeChild(textarea)
-}
-
 function formatDate(iso?: string): string {
   if (!iso) return '—'
   const d = new Date(iso)
@@ -184,15 +161,13 @@ function formatDate(iso?: string): string {
   }).format(d)
 }
 
-export default function UsersAdmin({ embedded = false }: { embedded?: boolean }) {
+export default function UsersAdmin({ embedded = false, refreshVersion = 0 }: { embedded?: boolean; refreshVersion?: number }) {
   const [users, setUsers] = useState<ManagedUser[]>([])
   const [callbackAccount, setCallbackAccount] = useState<CallbackAccount | null>(null)
-  const [policy, setPolicy] = useState<AuthPolicy>({
-    usernameAllowlist: [],
-    usernameBlocklist: [],
-    defaultResetPassword: '',
-  })
   const [loading, setLoading] = useState(false)
+  const [listReady, setListReady] = useState(false)
+  const [listError, setListError] = useState('')
+  const reading = loading || (!listReady && !listError)
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null)
@@ -210,15 +185,38 @@ export default function UsersAdmin({ embedded = false }: { embedded?: boolean })
   const [bindAccountText, setBindAccountText] = useState('')
   const [bindingAccount, setBindingAccount] = useState(false)
   const [generatingSsoLinkId, setGeneratingSsoLinkId] = useState<string | null>(null)
-  const [yunpanSsoLinks, setYunpanSsoLinks] = useState<Record<string, string>>({})
-  const [pendingSso, setPendingSso] = useState<{ url: string; destination: string } | null>(null)
+  const { pendingSso, setPendingSso, openPendingSsoUrl, copyPendingSsoUrl } =
+    usePendingSso(setSuccess, setError, 'legacy')
   const [showUserSettings, setShowUserSettings] = useState(false)
   const [showUserDetail, setShowUserDetail] = useState(false)
   const [showTokenTools, setShowTokenTools] = useState(false)
   const [showPolicySettings, setShowPolicySettings] = useState(false)
+  const activeDialog = showUserSettings && detail ? '用户资料与权限' : showUserDetail && detail ? '用户详情' : showTokenTools ? '全球通 token 置换' : showPolicySettings ? '注册策略' : ''
 
-  async function refreshAll() {
+  useEffect(() => {
+    if (!activeDialog) return
+    const dialog = document.querySelector<HTMLElement>('[data-users-dialog]')!
+    const previousFocus = document.activeElement as HTMLElement | null
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const controls = () => Array.from(dialog.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href]')).filter(control => control.getClientRects().length > 0)
+    controls()[0]?.focus()
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowUserSettings(false); setShowUserDetail(false); setShowTokenTools(false); setShowPolicySettings(false)
+      }
+      if (event.key !== 'Tab') return
+      const nodes = controls(), first = nodes[0], last = nodes[nodes.length - 1]
+      if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) { event.preventDefault(); last?.focus() }
+      else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) { event.preventDefault(); first?.focus() }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => { document.removeEventListener('keydown', onKeyDown); document.body.style.overflow = previousOverflow; previousFocus?.focus() }
+  }, [activeDialog])
+
+  const refreshAll = useCallback(async () => {
     setLoading(true)
+    setListError('')
     setError(null)
     try {
       const [usersRes, policyRes] = await Promise.all([
@@ -230,21 +228,19 @@ export default function UsersAdmin({ embedded = false }: { embedded?: boolean })
       if (!usersJson.ok) throw new Error(usersJson.message || '加载用户失败')
       if (!policyJson.ok) throw new Error(policyJson.message || '加载策略失败')
       setUsers(usersJson.data.users)
-      setPolicy(policyJson.data.policy)
+      setListReady(true)
       setAllowText(policyJson.data.policy.usernameAllowlist.join('\n'))
       setBlockText(policyJson.data.policy.usernameBlocklist.join('\n'))
       setResetPassword(policyJson.data.policy.defaultResetPassword)
-      if (!selectedUserId && usersJson.data.users.length > 0) {
-        setSelectedUserId(usersJson.data.users[0].id)
-      }
+      setSelectedUserId(current => current ?? usersJson.data.users[0]?.id ?? null)
       return usersJson.data.users
     } catch (e) {
-      setError(e instanceof Error ? e.message : '加载失败')
+      setListError(e instanceof Error ? e.message : '加载失败')
       return []
     } finally {
       setLoading(false)
     }
-  }
+  }, [])
 
   async function loadDetail(userId: string) {
     setSelectedUserId(userId)
@@ -276,7 +272,6 @@ export default function UsersAdmin({ embedded = false }: { embedded?: boolean })
         defaultResetPassword: resetPassword.trim(),
       })
       if (!r.ok) throw new Error(r.message || '保存失败')
-      setPolicy(r.data.policy)
       setSuccess('注册策略已保存')
     } catch (e) {
       setError(e instanceof Error ? e.message : '保存失败')
@@ -506,26 +501,6 @@ export default function UsersAdmin({ embedded = false }: { embedded?: boolean })
     }
   }
 
-  async function generateYunpanSsoLink(accountId: string) {
-    if (generatingSsoLinkId) return
-    setError(null)
-    setSuccess(null)
-    setGeneratingSsoLinkId(accountId)
-    try {
-      const r = await postJson<YunpanSsoLinkResult>(
-        `/api/accounts/${accountId}/yunpan/sso-link`,
-        {},
-      )
-      if (!r.ok) throw new Error(r.message || '生成 86 优惠商城链接失败')
-      setYunpanSsoLinks((prev) => ({ ...prev, [accountId]: r.data.ssoUrl }))
-      setPendingSso({ url: r.data.ssoUrl, destination: '86 优惠商城' })
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '生成 86 优惠商城链接失败')
-    } finally {
-      setGeneratingSsoLinkId(null)
-    }
-  }
-
   async function generateAigouSsoLink(accountId: string) {
     if (generatingSsoLinkId) return
     setError(null)
@@ -545,7 +520,7 @@ export default function UsersAdmin({ embedded = false }: { embedded?: boolean })
     }
   }
 
-  async function generateQqtSsoLink(accountId: string) {
+  async function generateQqtSsoLink(accountId: string, target: 'zone' | 'xingdong' = 'zone') {
     if (generatingSsoLinkId) return
     setError(null)
     setSuccess(null)
@@ -553,12 +528,13 @@ export default function UsersAdmin({ embedded = false }: { embedded?: boolean })
     try {
       const r = await postJson<AigouSsoLinkResult>(
         `/api/accounts/${accountId}/qqt/sso-link`,
-        {},
+        { target },
       )
-      if (!r.ok) throw new Error(r.message || '生成全球通专区链接失败')
-      setPendingSso({ url: r.data.ssoUrl, destination: '全球通专区' })
+      const destination = target === 'xingdong' ? '全球通星动日' : '全球通专区'
+      if (!r.ok) throw new Error(r.message || `生成${destination}链接失败`)
+      setPendingSso({ url: r.data.ssoUrl, destination })
     } catch (e) {
-      setError(e instanceof Error ? e.message : '生成全球通专区链接失败')
+      setError(e instanceof Error ? e.message : '生成全球通链接失败')
     } finally {
       setGeneratingSsoLinkId(null)
     }
@@ -584,24 +560,6 @@ export default function UsersAdmin({ embedded = false }: { embedded?: boolean })
       setError(e instanceof Error ? e.message : `生成${destination}链接失败`)
     } finally {
       setGeneratingSsoLinkId(null)
-    }
-  }
-
-  function openPendingSsoUrl() {
-    if (!pendingSso) return
-    window.open(pendingSso.url, '_blank', 'noopener,noreferrer')
-    setSuccess(`已在新标签页打开${pendingSso.destination}`)
-    setPendingSso(null)
-  }
-
-  async function copyPendingSsoUrl() {
-    if (!pendingSso) return
-    try {
-      await copyText(pendingSso.url)
-      setSuccess(`${pendingSso.destination}跳转链接已复制`)
-      setPendingSso(null)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '复制链接失败')
     }
   }
 
@@ -764,16 +722,19 @@ export default function UsersAdmin({ embedded = false }: { embedded?: boolean })
     }
   }
 
+  const lastRefresh = useRef<number>()
   useEffect(() => {
-    document.title = '用户管理'
+    if (lastRefresh.current === refreshVersion || loading) return
+    lastRefresh.current = refreshVersion
+    if (!embedded) document.title = '用户管理'
     void refreshAll()
-  }, [])
+  }, [refreshVersion, embedded, loading, refreshAll])
 
   useEffect(() => {
     if (selectedUserId && !detail) {
       void loadDetail(selectedUserId)
     }
-  }, [selectedUserId])
+  }, [selectedUserId, detail])
 
   useEffect(() => {
     if (!error && !success) return
@@ -839,7 +800,6 @@ export default function UsersAdmin({ embedded = false }: { embedded?: boolean })
           </h1>
           <div className="flex flex-wrap items-center gap-2">
             <a href="/starbucks?from=users" className="inline-flex h-8 items-center rounded-md border border-zinc-300 px-3 text-xs font-medium text-emerald-800">星巴克卡券</a>
-            <Link to={`/benefits/wed-puzzle?from=${embedded ? 'v2-users' : 'users'}`} className="inline-flex h-8 items-center rounded-md border border-zinc-300 px-3 text-xs font-medium text-zinc-700">周三拼图互转</Link>
             <button
               type="button"
               onClick={() => setShowTokenTools(true)}
@@ -854,7 +814,7 @@ export default function UsersAdmin({ embedded = false }: { embedded?: boolean })
               <Shield className="h-3.5 w-3.5" />
               注册策略
             </button>
-            <Link to={embedded ? '/v2/links' : '/links'} className="inline-flex h-8 items-center rounded-md bg-zinc-900 px-3 text-xs font-medium text-white hover:bg-zinc-800">
+            <Link to={embedded ? '/v2/links' : '/links'} className={cn('inline-flex h-8 items-center rounded-md px-3 text-xs font-medium text-white', embedded ? 'bg-blue-600 hover:bg-blue-700' : 'bg-zinc-900 hover:bg-zinc-800')}>
               邀请码管理
             </Link>
             {!embedded ? (
@@ -867,6 +827,7 @@ export default function UsersAdmin({ embedded = false }: { embedded?: boolean })
 
         {showUserSettings && detail ? (
           <div
+            role="dialog" aria-modal="true" aria-label="用户资料与权限" data-users-dialog
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3"
             onClick={() => setShowUserSettings(false)}>
             <div
@@ -882,7 +843,7 @@ export default function UsersAdmin({ embedded = false }: { embedded?: boolean })
                 <button
                   type="button"
                   onClick={() => setShowUserSettings(false)}
-                  className="rounded-md bg-zinc-100 px-3 py-1.5 text-sm font-medium text-zinc-700 hover:bg-zinc-200">
+                  className="shrink-0 whitespace-nowrap rounded-md bg-zinc-100 px-3 py-1.5 text-sm font-medium text-zinc-700 hover:bg-zinc-200">
                   关闭
                 </button>
               </div>
@@ -1011,6 +972,7 @@ export default function UsersAdmin({ embedded = false }: { embedded?: boolean })
 
         {showTokenTools ? (
           <div
+            role="dialog" aria-modal="true" aria-label="全球通 token 置换" data-users-dialog
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3"
             onClick={() => setShowTokenTools(false)}>
             <div
@@ -1024,6 +986,7 @@ export default function UsersAdmin({ embedded = false }: { embedded?: boolean })
                 <button
                   type="button"
                   onClick={() => setShowTokenTools(false)}
+                  aria-label="关闭"
                   className="rounded-md bg-zinc-100 p-2 text-zinc-600 hover:bg-zinc-200">
                   <X className="h-4 w-4" />
                 </button>
@@ -1093,6 +1056,7 @@ export default function UsersAdmin({ embedded = false }: { embedded?: boolean })
 
         {showPolicySettings ? (
           <div
+            role="dialog" aria-modal="true" aria-label="注册策略" data-users-dialog
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3"
             onClick={() => setShowPolicySettings(false)}>
             <div
@@ -1103,11 +1067,14 @@ export default function UsersAdmin({ embedded = false }: { embedded?: boolean })
                 <button
                   type="button"
                   onClick={() => setShowPolicySettings(false)}
+                  aria-label="关闭"
                   className="rounded-md bg-zinc-100 p-2 text-zinc-600 hover:bg-zinc-200">
                   <X className="h-4 w-4" />
                 </button>
               </div>
-              <div className="grid gap-3 lg:grid-cols-3">
+              {reading && <p role="status" className="mb-2 text-xs text-zinc-500">正在读取注册策略…</p>}
+              {listError && <p role="alert" className="mb-2 text-sm text-rose-700">{listError}</p>}
+              <fieldset disabled={reading || !listReady || !!listError} className="grid min-w-0 gap-3 lg:grid-cols-3">
                 <label className="space-y-1 text-xs">
                   <span>用户名白名单</span>
                   <textarea value={allowText} onChange={(e) => setAllowText(e.target.value)} className="h-36 w-full resize-y rounded-md border border-zinc-200 px-3 py-2 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
@@ -1123,13 +1090,14 @@ export default function UsersAdmin({ embedded = false }: { embedded?: boolean })
                     保存策略
                   </button>
                 </label>
-              </div>
+              </fieldset>
             </div>
           </div>
         ) : null}
 
         {showUserDetail && detail ? (
           <div
+            role="dialog" aria-modal="true" aria-label="用户详情" data-users-dialog
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3"
             onClick={() => setShowUserDetail(false)}>
             <div
@@ -1156,7 +1124,8 @@ export default function UsersAdmin({ embedded = false }: { embedded?: boolean })
                   <button
                     type="button"
                     onClick={() => setShowUserDetail(false)}
-                    className="rounded-md bg-zinc-100 p-2 text-zinc-600 hover:bg-zinc-200">
+                    aria-label="关闭"
+                  className="rounded-md bg-zinc-100 p-2 text-zinc-600 hover:bg-zinc-200">
                     <X className="h-4 w-4" />
                   </button>
                 </div>
@@ -1251,7 +1220,6 @@ export default function UsersAdmin({ embedded = false }: { embedded?: boolean })
                     </thead>
                     <tbody className="divide-y divide-zinc-100">
                       {detail.accounts.map((account) => {
-                        const generatedUrl = yunpanSsoLinks[account.id]
                         const generating = generatingSsoLinkId === account.id
                         return (
                           <tr key={account.id}>
@@ -1334,6 +1302,14 @@ export default function UsersAdmin({ embedded = false }: { embedded?: boolean })
                                     className="inline-flex h-8 items-center gap-1 rounded-md bg-indigo-50 px-2 font-medium text-indigo-800 hover:bg-indigo-100 disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400">
                                     <ExternalLink className="h-3.5 w-3.5" />
                                     全球通专区
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void generateQqtSsoLink(account.id, 'xingdong')}
+                                    disabled={Boolean(generatingSsoLinkId)}
+                                    className="inline-flex h-8 items-center gap-1 rounded-md bg-indigo-50 px-2 font-medium text-indigo-800 hover:bg-indigo-100 disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400">
+                                    <ExternalLink className="h-3.5 w-3.5" />
+                                    全球通星动日
                                   </button>
                                   <button
                                     type="button"
@@ -1480,11 +1456,14 @@ export default function UsersAdmin({ embedded = false }: { embedded?: boolean })
         ) : null}
 
         <section className="min-w-0 rounded-lg border border-zinc-200 bg-white p-2 shadow-sm">
-          <div className="mb-2 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto_auto] sm:items-center">
+          <div className={cn('mb-2 grid gap-2 sm:items-center', embedded ? 'sm:grid-cols-[minmax(0,1fr)_auto_auto]' : 'sm:grid-cols-[minmax(0,1fr)_auto_auto_auto]')}>
             <div className="flex items-center gap-2">
               <div className="text-sm font-semibold text-zinc-900">
                 用户列表
-                <span className="ml-2 text-xs font-normal text-zinc-500">共 {users.length} 个，当前 {filteredUsers.length} 个</span>
+                <span role="status" className="ml-2 text-xs font-normal text-zinc-500">
+                  {listReady && <>共 {users.length} 个，当前 {filteredUsers.length} 个</>}
+                  {reading && (listReady ? ' · 刷新中' : '正在读取用户…')}
+                </span>
               </div>
             </div>
               <input
@@ -1502,12 +1481,16 @@ export default function UsersAdmin({ embedded = false }: { embedded?: boolean })
                 )}>
                 {showDisabledOnly ? '仅看禁用' : '筛选禁用'}
               </button>
-              <button type="button" onClick={() => void refreshAll()} className="h-10 rounded-md bg-blue-50 px-3 text-sm font-medium text-blue-700 hover:bg-blue-100">
+              {!embedded && <button type="button" disabled={reading} onClick={() => void refreshAll()} className="h-10 rounded-md bg-blue-50 px-3 text-sm font-medium text-blue-700 hover:bg-blue-100">
                 {loading ? '刷新中' : '刷新'}
-              </button>
+              </button>}
           </div>
 
-          <div className="space-y-2 md:hidden">
+          {listError && <div role="alert" className="mb-2 flex items-center gap-3 text-sm text-rose-700">
+            <span>{listError}{listReady && '，已保留上次读取的用户列表。'}</span>
+            <button type="button" className="shrink-0 underline" onClick={() => void refreshAll()}>重试</button>
+          </div>}
+          <div aria-busy={reading} className="space-y-2 md:hidden">
               {filteredUsers.map((user) => (
                 <button
                   key={user.id}
@@ -1547,7 +1530,7 @@ export default function UsersAdmin({ embedded = false }: { embedded?: boolean })
                   </div>
                 </button>
               ))}
-              {filteredUsers.length === 0 ? (
+              {listReady && !listError && !reading && filteredUsers.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-zinc-200 p-4 text-center text-sm text-zinc-500">暂无匹配用户</div>
               ) : null}
           </div>
@@ -1566,7 +1549,7 @@ export default function UsersAdmin({ embedded = false }: { embedded?: boolean })
                     <th className="sticky right-0 bg-zinc-50 px-3 py-2 text-right shadow-[-8px_0_12px_-12px_rgba(0,0,0,0.35)]">操作</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-zinc-200">
+                <tbody aria-busy={reading} className="divide-y divide-zinc-200">
                   {filteredUsers.map((user) => (
                     <tr
                       key={user.id}
@@ -1624,7 +1607,7 @@ export default function UsersAdmin({ embedded = false }: { embedded?: boolean })
                       </td>
                     </tr>
                   ))}
-                  {filteredUsers.length === 0 ? (
+                  {listReady && !listError && !reading && filteredUsers.length === 0 ? (
                     <tr>
                       <td colSpan={8} className="px-3 py-8 text-center text-zinc-400">暂无匹配用户</td>
                     </tr>

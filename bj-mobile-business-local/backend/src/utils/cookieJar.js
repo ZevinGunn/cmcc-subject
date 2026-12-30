@@ -18,21 +18,22 @@ export async function setBrowserCookies(jar, cookies = []) {
     cookies.map((cookie) => {
       const domain = String(cookie.domain || '').replace(/^\./, '')
       const origin = `${cookie.secure === false ? 'http' : 'https'}://${domain || 'service.bj.10086.cn'}`
+      const sameSite = normalizeSameSite(cookie.sameSite)
       const parts = [
         `${cookie.name}=${cookie.value}`,
         `Path=${cookie.path || '/'}`,
-        cookie.domain ? `Domain=${cookie.domain}` : '',
+        cookie.domain?.startsWith('.') ? `Domain=${cookie.domain}` : '',
         cookie.expires && cookie.expires > 0 ? `Expires=${new Date(cookie.expires * 1000).toUTCString()}` : '',
         cookie.httpOnly ? 'HttpOnly' : '',
         cookie.secure ? 'Secure' : '',
-        normalizeSameSite(cookie.sameSite) ? `SameSite=${normalizeSameSite(cookie.sameSite)}` : '',
+        sameSite ? `SameSite=${sameSite}` : '',
       ].filter(Boolean)
       return jar.setCookie(parts.join('; '), origin)
     }),
   )
 }
 
-function normalizeSameSite(value) {
+export function normalizeSameSite(value) {
   const raw = String(value || '').trim().toLowerCase()
   if (!raw) return ''
   if (raw === 'strict') return 'Strict'

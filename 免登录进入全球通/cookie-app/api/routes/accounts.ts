@@ -1,4 +1,9 @@
+import { computeActivationCookieValidity, parseActivationPayload } from '../../shared/accountActivation.js'
+import { currentQqtActivitySignState } from '../services/qqtActivityState.js'
+import { usesCloudLogin } from '../../shared/loginPreference.js'
+import { shouldPersistInvalidFromActivateFailure } from '../services/homeCheck.js'
 import { ensureYunpanGlobalToken } from '../services/yunpanSso.js'
+import { buildAccountQqtZoneLink } from '../services/qqtZoneLink.js'
 import { parseCookieHeader } from '../services/cookieUtils.js'
 import { buildAccountCloudLink, issueAccountQqtTicket, buildQqt10086Url, QqtTicketEmpty } from '../services/qqtSso.js'
 import { Router, type Request, type Response } from 'express'
@@ -8,6 +13,7 @@ import type {
   ApiResp,
   AccountCookieResp,
   AccountCookieSetResp,
+  AccountAppCookieSetResp,
   AccountActivateResp,
   AccountRefreshResp,
   AccountSessionCapabilitiesResp,
@@ -33,10 +39,10 @@ import {
   cmccSendSms,
 } from '../services/cmcc10086.js'
 import { runPool } from '../services/runPool.js'
+import { describeCmccLoginError } from '../services/cmccLoginError.js'
 import { withKeyLock } from '../services/taskGuards.js'
 import { withWedActivityLock } from '../services/wedActivityLock.js'
 import {
-  buildQqtSsoLink,
   qqtQueryXdrReceive,
   qqtReplaceToken,
   qqtSign,
@@ -65,6 +71,7 @@ import {
   setAccountCookie,
   setAccountAigouSession,
   setAccountCmccAppCookie,
+  setAccountCmccNativeAppCookie,
   setAccountWedRechargeCookie,
   setAccountYunpanSession,
   setAccountDisplayPhone,
@@ -171,7 +178,9 @@ const router = Router()
 const DEFAULT_QQT_TOKEN_EXPORT_UPDATED_WITHIN_MINUTES = 60
 const DEFAULT_QQT_TOKEN_EXPORT_VALID_FOR_MINUTES = 120
 
-function toV2AccountSummary(account: AccountSummary): AccountSummary {
+function toV2AccountSummary(account: AccountSummary): AccountSummary & {
+  qqtSignState: ReturnType<typeof currentQqtActivitySignState>
+} {
   return {
     id: account.id,
     userId: account.userId,
@@ -185,6 +194,7 @@ function toV2AccountSummary(account: AccountSummary): AccountSummary {
     hasCookie: account.hasCookie,
     cookieUpdatedAt: account.cookieUpdatedAt,
     cookieInvalidAt: account.cookieInvalidAt,
+    cookieCheckedAt: account.cookieCheckedAt,
     cookieInvalidReason: account.cookieInvalidReason,
     lastLoginMethod: account.lastLoginMethod,
     lastLoginAt: account.lastLoginAt,
@@ -203,6 +213,8 @@ function toV2AccountSummary(account: AccountSummary): AccountSummary {
     cmccAppCookieUpdatedAt: account.cmccAppCookieUpdatedAt,
     hasWedRechargeCookie: account.hasWedRechargeCookie,
     wedRechargeCookieUpdatedAt: account.wedRechargeCookieUpdatedAt,
+    // 仅投影已存状态，原始签到详情不随账号列表发往浏览器。
+    qqtSignState: currentQqtActivitySignState(account.qqtSignInfo),
     qqtSignUpdatedAt: account.qqtSignUpdatedAt,
     xdrReceiveUpdatedAt: account.xdrReceiveUpdatedAt,
     wedRechargeUpdatedAt: account.wedRechargeUpdatedAt,
@@ -332,10 +344,10 @@ async function withStepTimeout<T>(promise: Promise<T>, timeoutMs: number, phase:
 function messageForYunpanLoginError(message: string): string {
   if (message === 'YUNPAN_SMS_LOGIN_TIMEOUT') return '云盘登录上游超时，请重试'
   if (message === 'YUNPAN_COLLECT_10086_COOKIE_TIMEOUT') {
-    return '云盘登录成功，但自动换取 10086 CK 超时，已保存云盘会话，可稍后刷新 CK'
+    return '云盘登录成功，但通过全球通 SSO 置换 10086 CK 超时，已保存云盘会话，可稍后刷新 CK'
   }
   if (message === 'YUNPAN_BUILD_10086_SSO_LINK_TIMEOUT') {
-    return '云盘登录成功，但生成 10086 SSO 链接超时，已保存云盘会话'
+    return '云盘登录成功，但通过全球通 SSO 生成 10086 链接超时，已保存云盘会话'
   }
   if (message === 'UPSTREAM_TIMEOUT') return '上游超时，请重试'
   return message
@@ -564,66 +576,6 @@ function extractPhoneFromDecrypted(text: string): string | undefined {
   return match ? match[0] : undefined
 }
 
-function parseActivationPayload(text: string): Record<string, unknown> | undefined {
-  if (!text) return undefined
-  try {
-    const parsed = JSON.parse(text) as unknown
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return undefined
-    }
-    return parsed as Record<string, unknown>
-  } catch {
-    return undefined
-  }
-}
-
-function computeActivationCookieValidity(
-  payload?: Record<string, unknown>,
-): boolean | null {
-  if (!payload) return null
-  const status = payload.status
-  const resultStatus =
-    payload.resultStatus && typeof payload.resultStatus === 'object'
-      ? (payload.resultStatus as Record<string, unknown>).resultCode
-      : undefined
-  const dataResult =
-    payload.data && typeof payload.data === 'object'
-      ? (payload.data as Record<string, unknown>).resultCode
-      : undefined
-  const statusOk = status === 0 || status === '0'
-  const resultOk = resultStatus === 0 || resultStatus === '0'
-  const dataOk = dataResult === '0000'
-  if (statusOk || resultOk || dataOk) return true
-  const statusKnown =
-    status !== undefined || resultStatus !== undefined || dataResult !== undefined
-  return statusKnown ? false : null
-}
-
-function shouldPersistInvalidFromActivateFailure(args: {
-  status?: string | number
-  message?: string
-}): boolean {
-  const statusNum =
-    typeof args.status === 'number'
-      ? args.status
-      : Number.parseInt(String(args.status || ''), 10)
-  if (Number.isFinite(statusNum) && [401, 403, 410].includes(statusNum)) {
-    return true
-  }
-  const text = String(args.message || '').toLowerCase()
-  if (!text) return false
-  return (
-    text.includes('csrf') ||
-    text.includes('cookie') ||
-    text.includes('失效') ||
-    text.includes('未登录') ||
-    text.includes('登录态') ||
-    text.includes('鉴权') ||
-    text.includes('newhome 未返回 csrf-token')
-  )
-}
-
-
 function buildMaskedPhoneCandidate(value?: string): string | undefined {
   const text = String(value || '').trim()
   if (!text) return undefined
@@ -733,7 +685,7 @@ async function ensureFreshCookie(args: {
   cookie: string
   requestHeaders?: Record<string, string>
   newHomeUrl?: string
-}): Promise<{ ok: boolean; cookie?: string; message?: string }> {
+}): Promise<{ ok: boolean; cookie?: string; errorCode?: string; message?: string }> {
   const rec = await getAccountById(args.id)
   if (rec) {
     const usable = await ensureUsable10086Cookie({
@@ -741,17 +693,17 @@ async function ensureFreshCookie(args: {
       allowRecentSkip: false,
       windowMin: getValidityWindowMin(),
       clearOnYunpanFailure: true,
-      preferYunpan: Boolean(rec.yunpanSession),
+      preferYunpan: Boolean(usesCloudLogin(rec)),
     })
     if (!usable.ok || !usable.cookie) {
-      return { ok: false, message: usable.message || '刷新失败' }
+      return { ok: false, errorCode: usable.errorCode, message: usable.message || '刷新失败' }
     }
     return { ok: true, cookie: usable.cookie, message: usable.message }
   }
 
   const r = await cmccRefreshCookieByHome(args.cookie, args.requestHeaders, args.newHomeUrl)
   if (!r.ok || !r.cookie) {
-    return { ok: false, message: r.message || '刷新失败' }
+    return { ok: false, errorCode: r.errorCode, message: r.message || '刷新失败' }
   }
   if (r.cookieUpdated) {
     await setAccountCookie({ id: args.id, cookie: r.cookie })
@@ -1013,6 +965,7 @@ function readGlobalTelecomSspid(req: Request): string {
 }
 
 async function resolveGlobalTelecomAccount(args: {
+  action: string
   req: Request
   res: Response
   requestId: string
@@ -1047,13 +1000,15 @@ async function resolveGlobalTelecomAccount(args: {
     })
     return undefined
   }
+  // 只有已经核对访问权限和账号的动作才能进入逐号日志。
+  args.res.locals.globalTelecomAttempt = { accountId: rec.id, action: args.action }
   if (args.cacheOnly) return { rec, cookie: rec.cookie || '', sspid }
-  if (rec.yunpanSession) {
+  if (usesCloudLogin(rec)) {
     const latest = await ensureYunpanGlobalToken(rec)
     return { rec: latest, cookie: '', sspid }
   }
   let cookie = rec.cookie || ''
-  if ((cookie || rec.yunpanSession) && !(args.preferCachedToken && rec.qqtAccessToken)) {
+  if ((cookie || usesCloudLogin(rec)) && !(args.preferCachedToken && rec.qqtAccessToken)) {
     const usable = await ensureUsable10086Cookie({
       rec,
       allowRecentSkip: true,
@@ -1064,6 +1019,7 @@ async function resolveGlobalTelecomAccount(args: {
     if (usable.ok && usable.cookie) cookie = usable.cookie
   }
   if (!cookie && !rec.qqtAccessToken) {
+    await recordGlobalFailure(args.res, args.requestId, 'GLOBAL_TELECOM_SESSION_REQUIRED')
     args.res.status(410).json({
       ok: false,
       message: '账号暂无可用的 10086 CK 或全球通 Token',
@@ -1075,8 +1031,14 @@ async function resolveGlobalTelecomAccount(args: {
   return { rec, cookie, sspid }
 }
 
-function globalTelecomFailure(res: Response, error: unknown, requestId: string): void {
+async function recordGlobalFailure(res: Response, requestId: string, code: string): Promise<void> {
+  const attempt = res.locals.globalTelecomAttempt
+  if (attempt) await logEvent({ ...attempt, requestId, level: 'warn', message: code }).catch(() => undefined)
+}
+
+async function globalTelecomFailure(res: Response, error: unknown, requestId: string): Promise<void> {
   const failure = classifyGlobalTelecomFailure(error)
+  await recordGlobalFailure(res, requestId, failure.errorCode)
   if (failure.retryAfterSeconds) {
     res.setHeader('Retry-After', String(failure.retryAfterSeconds))
   }
@@ -1114,6 +1076,7 @@ router.post(
     try {
       const cacheOnly = req.body?.cacheOnly === true
       const context = await resolveGlobalTelecomAccount({
+        action: 'global_telecom.overview',
         req,
         res,
         requestId,
@@ -1145,11 +1108,11 @@ router.post(
           sspid: context.sspid,
           cachedProfile: context.rec.qqtInfo,
           cacheKey: `${id}:${context.sspid}`,
-          refreshAccessToken: context.rec.yunpanSession ? async () => {
+          refreshAccessToken: usesCloudLogin(context.rec) ? async () => {
             const latest = await ensureYunpanGlobalToken((await getAccountById(id)) || context.rec, true)
             return latest.qqtAccessToken!
           } : undefined,
-          refreshCmccCookie: !context.rec.yunpanSession && context.rec.qqtAccessToken && context.rec.cookie
+          refreshCmccCookie: !usesCloudLogin(context.rec) && context.rec.qqtAccessToken && context.rec.cookie
             ? async () => {
               const latest = (await getAccountById(id)) ?? context.rec
               const usable = await ensureUsable10086Cookie({
@@ -1220,14 +1183,7 @@ router.post(
         requestId,
       })
     } catch (error) {
-      await logEvent({
-        level: 'error',
-        action: 'global_telecom.overview',
-        requestId,
-        accountId: id,
-        message: error instanceof Error ? error.message : '查询失败',
-      })
-      globalTelecomFailure(res, error, requestId)
+      await globalTelecomFailure(res, error, requestId)
     }
   },
 )
@@ -1313,7 +1269,7 @@ router.post(
       return
     }
     try {
-      const context = await resolveGlobalTelecomAccount({ req, res, requestId, accountId: id })
+      const context = await resolveGlobalTelecomAccount({ req, res, requestId, accountId: id, action: 'global_telecom.sign' })
       if (!context) return
       const result = await globalTelecomSign({
         cmccCookie: context.cookie,
@@ -1326,7 +1282,7 @@ router.post(
       await logEvent({ action: 'global_telecom.sign', requestId, accountId: id, message: result.message })
       res.json({ ok: true, data: { result: result.payload }, message: result.message, requestId })
     } catch (error) {
-      globalTelecomFailure(res, error, requestId)
+      await globalTelecomFailure(res, error, requestId)
     }
   },
 )
@@ -1349,7 +1305,7 @@ router.post(
       return
     }
     try {
-      const context = await resolveGlobalTelecomAccount({ req, res, requestId, accountId: id })
+      const context = await resolveGlobalTelecomAccount({ req, res, requestId, accountId: id, action: 'global_telecom.resign' })
       if (!context) return
       const result = await globalTelecomResign({
         cmccCookie: context.cookie,
@@ -1364,7 +1320,7 @@ router.post(
       await logEvent({ action: 'global_telecom.resign', requestId, accountId: id, message: result.message, meta: { dayNum, taskIds } })
       res.json({ ok: true, data: { result: result.payload }, message: result.message, requestId })
     } catch (error) {
-      globalTelecomFailure(res, error, requestId)
+      await globalTelecomFailure(res, error, requestId)
     }
   },
 )
@@ -1382,7 +1338,7 @@ router.post(
       return
     }
     try {
-      const context = await resolveGlobalTelecomAccount({ req, res, requestId, accountId: id })
+      const context = await resolveGlobalTelecomAccount({ req, res, requestId, accountId: id, action: 'global_telecom.reward.accept' })
       if (!context) return
       const result = await globalTelecomAcceptReward({
         cmccCookie: context.cookie,
@@ -1399,7 +1355,7 @@ router.post(
       await logEvent({ action: 'global_telecom.reward.accept', requestId, accountId: id, message: result.message, meta: { dayNum, prizeId } })
       res.json({ ok: true, data: { result: result.payload }, message: result.message, requestId })
     } catch (error) {
-      globalTelecomFailure(res, error, requestId)
+      await globalTelecomFailure(res, error, requestId)
     }
   },
 )
@@ -1422,7 +1378,7 @@ router.post(
     }
     try {
       await withKeyLock(`account:${id}`, async () => {
-        const context = await resolveGlobalTelecomAccount({ req, res, requestId, accountId: id })
+        const context = await resolveGlobalTelecomAccount({ req, res, requestId, accountId: id, action: `global_telecom.blind_box.${action}` })
         if (!context) return
         const result = await globalTelecomBlindBoxAction({
           cmccCookie: context.cookie,
@@ -1435,12 +1391,14 @@ router.post(
         })
         invalidateGlobalTelecomOverview(id)
         await setAccountQqtToken({ id, qqtAccessToken: result.accessToken })
-        await logEvent({ action: `global_telecom.blind_box.${action}`, requestId, accountId: id, message: result.message })
+        const summary = action === 'complete-all' && result.message.match(/^完成 \d{1,3}\/\d{1,3} 项(?=；)/)
+        await logEvent({ action: `global_telecom.blind_box.${action}`, requestId, accountId: id,
+          level: summary ? 'warn' : 'info', message: summary ? summary[0] : result.message })
         res.json({ ok: true, data: { result: result.payload, blindBoxPrize: result.blindBoxPrize }, message: result.message, requestId })
       })
     } catch (error) {
       invalidateGlobalTelecomOverview(id)
-      globalTelecomFailure(res, error, requestId)
+      await globalTelecomFailure(res, error, requestId)
     }
   },
 )
@@ -1510,12 +1468,12 @@ router.post(
             Number.isFinite(cachedTokenCheckedAtMs) &&
             cachedTokenCheckedAtMs >= reuseTokenAfterMs
 
-          if (refresh && !hasReusableToken && rec.yunpanSession) {
+          if (refresh && !hasReusableToken && usesCloudLogin(rec)) {
             const latest = await ensureYunpanGlobalToken(rec, true)
             token = latest.qqtAccessToken
             tokenCheckedAt = latest.qqtAccessTokenCheckedAt
           }
-          if (refresh && !hasReusableToken && rec.cookie && !rec.yunpanSession) {
+          if (refresh && !hasReusableToken && rec.cookie && !usesCloudLogin(rec)) {
             const refreshed = await ensureFreshCookie({
               id: rec.id,
               cookie: rec.cookie || '',
@@ -1796,6 +1754,7 @@ router.post(
       await pushPlusSend({
         title: `中国移动用户管理${action}`,
         content: [`### 中国移动用户管理${action}`, ...lines].join('\n'),
+        manual: true,
       })
       res.json({ ok: true, requestId })
     } catch (e) {
@@ -2886,14 +2845,14 @@ router.post(
             (await getAccountById(record.id)) || { ...record, yunpanSession: login.session }, true)
           const recovered = await recover10086CookieByYunpan({ rec: globalAccount, clearOnYunpanFailure: false })
           if (!recovered.ok) {
-            warning = recovered.message || '云盘和全球通登录成功，10086 置换失败，可稍后重试'
+            warning = recovered.message || '云盘和全球通登录成功，但全球通 SSO 置换 10086 CK 失败，可稍后重试'
             await logLoginStep({ requestId, phase: 'collect_cmcc_cookie', status: 'warning', phone, accountId: record.id, message: warning })
           } else {
             cmccRecovered = true
             await logLoginStep({ requestId, phase: 'collect_cmcc_cookie', status: 'success', phone, accountId: record.id })
           }
         } catch (error) {
-          warning = error instanceof Error ? error.message : '云盘登录成功，全球通置换失败，可稍后重试'
+          warning = error instanceof Error ? error.message : '云盘登录成功，但全球通置换失败，可稍后重试'
           await logLoginStep({ requestId, phase: 'collect_global_token', status: 'warning',
             phone, accountId: record.id, message: warning })
         }
@@ -3164,7 +3123,7 @@ router.post('/:id/aigou/sso-link', async (req: Request, res: Response<ApiResp<un
       res.status(410).json({
         ok: false,
         message: usable.message || '账号暂无可用的 10086 CK',
-        errorCode: 'COOKIE_INVALID',
+        errorCode: usable.errorCode ?? 'COOKIE_INVALID',
         requestId,
       })
       return
@@ -3243,13 +3202,13 @@ router.post('/:id/aigou/session/prepare', async (req: Request, res: Response<Api
       rec,
       allowRecentSkip: false,
       clearOnYunpanFailure: false,
-      preferYunpan: Boolean(rec.yunpanSession),
+      preferYunpan: Boolean(usesCloudLogin(rec)),
     })
     if (!usable.ok || !usable.cookie) {
       res.status(410).json({
         ok: false,
         message: usable.message || '账号暂无可用于置换的 10086 CK',
-        errorCode: 'COOKIE_INVALID',
+        errorCode: usable.errorCode ?? 'COOKIE_INVALID',
         requestId,
       })
       return
@@ -3320,7 +3279,7 @@ router.post('/:id/coc-package/:target/sso-link', async (req: Request, res: Respo
       res.status(410).json({
         ok: false,
         message: usable.message || '账号暂无可用的 10086 CK',
-        errorCode: 'COOKIE_INVALID',
+        errorCode: usable.errorCode ?? 'COOKIE_INVALID',
         requestId,
       })
       return
@@ -3683,6 +3642,9 @@ router.post(
             rec.newHomeUrl,
           )
           if (!r.ok || !r.cookie) {
+            if (!shouldPersistInvalidFromActivateFailure(r)) {
+              return { id: rec.id, ok: false, retained: true, cookieUpdated: false }
+            }
             await clearAccountCookie({
               id: rec.id,
               reason: r.message || 'Cookie 已失效',
@@ -3701,7 +3663,7 @@ router.post(
         })
       })
 
-      const deletedIds = results.filter((r) => !r.ok).map((r) => r.id)
+      const deletedIds = results.filter((r) => !r.ok && !r.retained).map((r) => r.id)
       const deleted = deletedIds.length
       const kept = results.length - deleted
       const refreshed = results.filter((r) => r.ok && r.cookieUpdated).length
@@ -3976,6 +3938,46 @@ router.post(
   },
 )
 
+/**
+ * 导入中国移动 App 原生会话 Cookie。
+ *
+ * 原生 App 的 x-qen=14 报文无法由服务端仅凭手机号和历史 HAR 复现，
+ * 因此这里保存用户从官方 App/抓包得到的会话 Cookie，供旧版 App 业务
+ * 单点登录使用。该值与网页 10086 Cookie、CMCC 业务 Cookie 分开保存。
+ */
+router.post(
+  '/:id/app-cookie',
+  async (req: Request, res: Response<AccountAppCookieSetResp>) => {
+    const requestId = crypto.randomUUID()
+    const id = String(req.params.id)
+    const cookie = normalizeCookieInput(String(req.body?.cookie ?? ''))
+    if (!cookie) {
+      res.status(400).json({ ok: false, message: 'App Cookie 不能为空', errorCode: 'INVALID_COOKIE', requestId })
+      return
+    }
+    const names = new Set(cookie.split(';').map((part) => part.trim().split('=', 1)[0]).filter(Boolean))
+    if (!names.has('JSESSIONID') || !names.has('UID')) {
+      res.status(400).json({
+        ok: false,
+        message: 'App Cookie 至少需要包含 JSESSIONID 和 UID，请从中国移动 App 会话中复制完整 Cookie',
+        errorCode: 'INVALID_APP_COOKIE',
+        requestId,
+      })
+      return
+    }
+    try {
+      const publicAccess = await ensurePublicLinkAccess({ req, res, requestId, accountId: id })
+      if (!publicAccess.ok) return
+      await setAccountCmccNativeAppCookie({ id, cookie })
+      res.json({ ok: true, data: { stored: true }, requestId })
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Unknown error'
+      const status = msg === 'NOT_FOUND' ? 404 : 500
+      res.status(status).json({ ok: false, message: status === 404 ? '账号不存在' : msg, errorCode: status === 404 ? 'NOT_FOUND' : 'SERVER_ERROR', requestId })
+    }
+  },
+)
+
 router.post(
   '/:id/activate',
   async (req: Request, res: Response<AccountActivateResp>) => {
@@ -4076,10 +4078,10 @@ router.post(
             }
             res.status(502).json({
               ok: false,
-              message: activeRec.yunpanSession
+              message: usesCloudLogin(activeRec)
                 ? r.message || '云盘会话已失效，请重新登录'
                 : r.message || '激活失败',
-              errorCode: String(r.status ?? 'UPSTREAM_ERROR'),
+              errorCode: r.errorCode ?? String(r.status ?? 'UPSTREAM_ERROR'),
               requestId,
             })
             return
@@ -4144,9 +4146,9 @@ router.post(
               res.status(410).json({
                 ok: false,
                 message: recovered.ok
-                  ? '云盘已换取 10086 CK，但激活仍显示 CK 失效'
+                  ? '已通过全球通 SSO 换取 10086 CK，但激活仍显示 CK 失效'
                   : recovered.message || '激活返回结果显示 Cookie 已失效',
-                errorCode: 'COOKIE_INVALID_CLEARED',
+                errorCode: 'COOKIE_ACTIVATION_FAILED',
                 requestId,
               })
               return
@@ -4212,7 +4214,7 @@ router.post(
           })
           if (!recovered.ok || !recovered.cookie) {
             const display = formatAccountDisplay(rec)
-            const hasYunpanSession = Boolean(rec.yunpanSession)
+            const hasYunpanSession = Boolean(usesCloudLogin(rec))
             if (!suppressInvalidPush && hasYunpanSession) {
               await notifyCookieInvalid({
                 rec,
@@ -4413,13 +4415,13 @@ router.post(
           rec,
           allowRecentSkip: false,
           clearOnYunpanFailure: false,
-          preferYunpan: Boolean(rec.yunpanSession),
+          preferYunpan: Boolean(usesCloudLogin(rec)),
         })
         if (!usable.ok || !usable.cookie) {
           res.status(410).json({
             ok: false,
             message: usable.message || '10086 CK 已失效，请重新登录后再置换 CMCC CK',
-            errorCode: 'COOKIE_INVALID',
+            errorCode: usable.errorCode ?? 'COOKIE_INVALID',
             requestId,
           })
           return
@@ -4602,6 +4604,80 @@ router.post(
   },
 )
 
+// 独立的 appToken/appCK 登录入口：允许公共链接使用，但只返回账号摘要，绝不回显敏感 token 或活动 Cookie。
+router.post(
+  '/:id/app-token/login',
+  async (req: Request, res: Response) => {
+    const requestId = crypto.randomUUID()
+    const id = String(req.params.id)
+    try {
+      const publicAccess = await ensurePublicLinkAccess({ req, res, requestId, accountId: id })
+      if (!publicAccess.ok) return
+      await withKeyLock(`account:${id}`, async () => {
+        const rec = await getAccountById(id)
+        if (!rec) {
+          res.status(404).json({ ok: false, message: '账号不存在', errorCode: 'NOT_FOUND', requestId })
+          return
+        }
+        const postBody = req.body?.postBody && typeof req.body.postBody === 'object' && !Array.isArray(req.body.postBody)
+          ? (req.body.postBody as Record<string, unknown>)
+          : undefined
+        const token = typeof req.body?.appToken === 'string'
+          ? req.body.appToken
+          : typeof req.body?.token === 'string'
+            ? req.body.token
+            : typeof postBody?.token === 'string'
+              ? postBody.token
+              : ''
+        const sid = typeof req.body?.sid === 'string' ? req.body.sid : undefined
+        const loginUrl = typeof req.body?.loginUrl === 'string' ? req.body.loginUrl : undefined
+        const activityUrl = typeof req.body?.activityUrl === 'string' ? req.body.activityUrl : undefined
+        if (!String(token).trim() || (!String(sid || '').trim() && !String(loginUrl || '').trim() && !String(activityUrl || '').trim())) {
+          res.status(400).json({ ok: false, message: '请填写 appToken 以及活动 sid 或活动 URL', errorCode: 'INVALID_APP_TOKEN_INPUT', requestId })
+          return
+        }
+        const result = await exchangeAppTokenToActivityCookie({
+          cookie: rec.cookie || undefined,
+          appToken: token,
+          postBody,
+          jwtToken: typeof req.body?.jwtToken === 'string' ? req.body.jwtToken : req.body?.jwtToken === null ? null : undefined,
+          sid,
+          loginUrl,
+          activityUrl,
+          provinceCode: typeof req.body?.provinceCode === 'string' ? req.body.provinceCode : undefined,
+          cityCode: typeof req.body?.cityCode === 'string' ? req.body.cityCode : undefined,
+          userCheckId: typeof req.body?.userCheckId === 'string' ? req.body.userCheckId : undefined,
+          carrierOperator: typeof req.body?.carrierOperator === 'string' ? req.body.carrierOperator : undefined,
+          appVersionCode: typeof req.body?.appVersionCode === 'string' ? req.body.appVersionCode : undefined,
+          took: typeof req.body?.took === 'number' && Number.isFinite(req.body.took) ? req.body.took : undefined,
+        })
+        if (!result.ok || !result.cookie) {
+          res.status(502).json({ ok: false, message: result.message || 'appToken 登录失败', errorCode: 'APP_TOKEN_LOGIN_FAILED', requestId })
+          return
+        }
+        await setAccountWedRechargeCookie({ id: rec.id, cookie: result.cookie })
+        const updated = await getAccountById(rec.id)
+        if (publicAccess.linkId) {
+          await notifyLoginByLink({ linkId: publicAccess.linkId, accountId: rec.id, display: formatAccountDisplay(updated ?? rec) })
+        }
+        res.json({
+          ok: true,
+          data: {
+            account: updated ? toAccountSummary(updated) : undefined,
+            fields: result.fields,
+            sessionTokenUpdated: Boolean(result.sessionTokenUpdated),
+          },
+          message: 'appToken 登录成功，活动会话已保存',
+          requestId,
+        })
+      })
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Unknown error'
+      res.status(500).json({ ok: false, message: msg, errorCode: 'SERVER_ERROR', requestId })
+    }
+  },
+)
+
 router.get(
   '/:id/session/capabilities',
   async (req: Request, res: Response<AccountSessionCapabilitiesResp>) => {
@@ -4701,13 +4777,12 @@ router.post(
 
       res.json({ ok: true, data: { cooldownSeconds: 60 }, requestId })
     } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Unknown error'
-      res.status(500).json({
+      const { httpStatus, message, errorCode } = describeCmccLoginError(e)
+      console.error('[cmcc-login]', JSON.stringify({ operation: 'account-sms-send', requestId, errorCode }))
+      res.status(httpStatus).json({
         ok: false,
-        message:
-          msg === 'UPSTREAM_TIMEOUT' ? '上游超时，请重试' : '上游接口异常',
-        errorCode:
-          msg === 'UPSTREAM_TIMEOUT' ? 'UPSTREAM_TIMEOUT' : 'UPSTREAM_ERROR',
+        message,
+        errorCode,
         requestId,
       })
     }
@@ -4814,12 +4889,12 @@ router.post('/:id/login', async (req: Request, res: Response<LoginResp>) => {
     }
     res.json({ ok: true, data: { cookie: r.cookie }, requestId })
   } catch (e) {
-    const msg = e instanceof Error ? e.message : 'Unknown error'
-    res.status(500).json({
+    const { httpStatus, message, errorCode } = describeCmccLoginError(e)
+    console.error('[cmcc-login]', JSON.stringify({ operation: 'account-sms-login', requestId, errorCode }))
+    res.status(httpStatus).json({
       ok: false,
-      message: msg === 'UPSTREAM_TIMEOUT' ? '上游超时，请重试' : '上游接口异常',
-      errorCode:
-        msg === 'UPSTREAM_TIMEOUT' ? 'UPSTREAM_TIMEOUT' : 'UPSTREAM_ERROR',
+      message,
+      errorCode,
       requestId,
     })
   }
@@ -5018,6 +5093,8 @@ router.post(
   async (req: Request, res: Response<ApiResp<unknown>>) => {
     const requestId = crypto.randomUUID()
     const id = String(req.params.id)
+    const target = req.body?.target === 'xingdong' ? 'xingdong' : 'zone'
+    const destination = target === 'xingdong' ? '全球通星动日' : '全球通专区'
     try {
       const access = await ensurePublicLinkAccess({ req, res, requestId, accountId: id })
       if (!access.ok) return
@@ -5031,38 +5108,13 @@ router.post(
         })
         return
       }
-      if (rec.yunpanSession) {
-        if (rec.disabledAt) throw new Error('账号已禁用，请先启用账号')
-        // Persist/reuse QQT first; the official WX bind entry creates a fresh
-        // browser SSO ticket rather than exposing a cloud ticket to the browser.
-        await ensureYunpanGlobalToken(rec)
-      }
       res.setHeader('Cache-Control', 'no-store')
-      const usable = await ensureUsable10086Cookie({
-        rec: (await getAccountById(id)) || rec,
-        allowRecentSkip: true,
-        windowMin: 5,
-        clearOnYunpanFailure: false,
-        preferYunpan: false,
-      })
-      if (!usable.ok || !usable.cookie) {
-        res.status(410).json({
-          ok: false,
-          message: usable.message || '账号暂无可用的 10086 CK',
-          errorCode: 'COOKIE_INVALID',
-          requestId,
-        })
-        return
-      }
-      const result = await buildQqtSsoLink({
-        cmccCookie: usable.cookie,
-        requestHeaders: rec.requestHeaders,
-      })
+      const result = await buildAccountQqtZoneLink(rec, target)
       if (!result.ok || !result.ssoUrl) {
-        res.status(502).json({
+        res.status(result.status || 502).json({
           ok: false,
-          message: result.message || '生成全球通专区跳转链接失败',
-          errorCode: String(result.status || 'QQT_SSO_FAILED'),
+          message: result.message || `生成${destination}跳转链接失败`,
+          errorCode: result.errorCode || 'QQT_SSO_FAILED',
           requestId,
         })
         return
@@ -5071,7 +5123,8 @@ router.post(
         action: 'qqt.sso_link.generate',
         requestId,
         accountId: rec.id,
-        message: 'ok',
+        message: destination,
+        meta: { credentialSource: result.source, target },
       })
       res.json({
         ok: true,
@@ -5079,7 +5132,7 @@ router.post(
         requestId,
       })
     } catch (e) {
-      const message = e instanceof Error ? e.message : '生成全球通专区跳转链接失败'
+      const message = e instanceof Error ? e.message : `生成${destination}跳转链接失败`
       await logEvent({
         level: 'error',
         action: 'qqt.sso_link.generate',
@@ -5107,7 +5160,7 @@ router.post(
       if (!access.ok) return
       await withKeyLock(`account:${id}`, async () => {
         const rec = await getAccountById(id)
-        if (rec?.yunpanSession) {
+        if (usesCloudLogin(rec)) {
           const latest = await ensureYunpanGlobalToken(rec, req.query?.force === '1' || req.body?.force === true)
           res.json({ ok: true, data: { accessToken: latest.qqtAccessToken!, userInfo: latest.qqtInfo }, requestId })
           return
@@ -5152,7 +5205,7 @@ router.post(
             res.status(502).json({
               ok: false,
               message: refreshed.message || 'Cookie 无效',
-              errorCode: 'COOKIE_INVALID',
+              errorCode: refreshed.errorCode ?? 'COOKIE_INVALID',
               requestId,
             })
             return
@@ -5261,8 +5314,8 @@ router.post(
       })
       if (!publicAccess.ok) return
       let rec = await getAccountById(id)
-      if (rec?.yunpanSession) rec = await ensureYunpanGlobalToken(rec)
-      const accessTokenCandidate = rec?.yunpanSession ? rec.qqtAccessToken : accessToken || rec?.qqtAccessToken
+      if (usesCloudLogin(rec)) rec = await ensureYunpanGlobalToken(rec)
+      const accessTokenCandidate = usesCloudLogin(rec) ? rec.qqtAccessToken : accessToken || rec?.qqtAccessToken
       if (!rec?.cookie && !accessTokenCandidate) {
         res.status(404).json({
           ok: false,
@@ -5273,7 +5326,7 @@ router.post(
         return
       }
 
-      let cmccCookie = rec?.yunpanSession ? '' : rec?.cookie ?? ''
+      let cmccCookie = usesCloudLogin(rec) ? '' : rec?.cookie ?? ''
       if (cmccCookie) {
         const refreshed = await ensureFreshCookie({
           id: rec.id,
@@ -5285,7 +5338,7 @@ router.post(
           res.status(502).json({
             ok: false,
             message: refreshed.message || 'Cookie 无效',
-            errorCode: 'COOKIE_INVALID',
+            errorCode: refreshed.errorCode ?? 'COOKIE_INVALID',
             requestId,
           })
           return
@@ -5391,8 +5444,8 @@ router.post(
       })
       if (!publicAccess.ok) return
       let rec = await getAccountById(id)
-      if (rec?.yunpanSession) rec = await ensureYunpanGlobalToken(rec)
-      const accessTokenCandidate = rec?.yunpanSession ? rec.qqtAccessToken : accessToken || rec?.qqtAccessToken
+      if (usesCloudLogin(rec)) rec = await ensureYunpanGlobalToken(rec)
+      const accessTokenCandidate = usesCloudLogin(rec) ? rec.qqtAccessToken : accessToken || rec?.qqtAccessToken
       if (!rec?.cookie && !accessTokenCandidate) {
         res.status(404).json({
           ok: false,
@@ -5403,7 +5456,7 @@ router.post(
         return
       }
 
-      let cmccCookie = rec?.yunpanSession ? '' : rec?.cookie ?? ''
+      let cmccCookie = usesCloudLogin(rec) ? '' : rec?.cookie ?? ''
       if (cmccCookie) {
         const refreshed = await ensureFreshCookie({
           id: rec.id,
@@ -5415,7 +5468,7 @@ router.post(
           res.status(502).json({
             ok: false,
             message: refreshed.message || 'Cookie 无效',
-            errorCode: 'COOKIE_INVALID',
+            errorCode: refreshed.errorCode ?? 'COOKIE_INVALID',
             requestId,
           })
           return
@@ -5508,8 +5561,8 @@ router.post(
       })
       if (!publicAccess.ok) return
       let rec = await getAccountById(id)
-      if (rec?.yunpanSession) rec = await ensureYunpanGlobalToken(rec)
-      const accessTokenCandidate = rec?.yunpanSession ? rec.qqtAccessToken : accessToken || rec?.qqtAccessToken
+      if (usesCloudLogin(rec)) rec = await ensureYunpanGlobalToken(rec)
+      const accessTokenCandidate = usesCloudLogin(rec) ? rec.qqtAccessToken : accessToken || rec?.qqtAccessToken
       if (!rec?.cookie && !accessTokenCandidate) {
         res.status(404).json({
           ok: false,
@@ -5520,7 +5573,7 @@ router.post(
         return
       }
 
-      let cmccCookie = rec?.yunpanSession ? '' : rec?.cookie ?? ''
+      let cmccCookie = usesCloudLogin(rec) ? '' : rec?.cookie ?? ''
       if (cmccCookie) {
         const refreshed = await ensureFreshCookie({
           id: rec.id,
@@ -5532,7 +5585,7 @@ router.post(
           res.status(502).json({
             ok: false,
             message: refreshed.message || 'Cookie 无效',
-            errorCode: 'COOKIE_INVALID',
+            errorCode: refreshed.errorCode ?? 'COOKIE_INVALID',
             requestId,
           })
           return
@@ -5616,7 +5669,37 @@ router.post(
       const count = Number.isFinite(countRaw)
         ? Math.max(1, Math.min(300, Math.floor(countRaw)))
         : 50
-      const useAppToken = false
+      const useAppToken = req.body?.useAppToken === true
+      const appTokenLogin =
+        useAppToken &&
+        req.body?.appTokenLogin &&
+        typeof req.body.appTokenLogin === 'object' &&
+        !Array.isArray(req.body.appTokenLogin)
+          ? (req.body.appTokenLogin as Record<string, unknown>)
+          : undefined
+      if (useAppToken) {
+        const token = String(
+          appTokenLogin?.token ||
+            appTokenLogin?.appToken ||
+            (appTokenLogin?.postBody && typeof appTokenLogin.postBody === 'object'
+              ? (appTokenLogin.postBody as Record<string, unknown>).token
+              : ''),
+        ).trim()
+        const hasActivity = Boolean(
+          String(appTokenLogin?.sid || '').trim() ||
+            String(appTokenLogin?.loginUrl || '').trim() ||
+            String(appTokenLogin?.activityUrl || '').trim(),
+        )
+        if (!token || !hasActivity) {
+          res.status(400).json({
+            ok: false,
+            message: '已启用 appToken 置换，但缺少 token 或活动 sid/token',
+            errorCode: 'INVALID_APP_TOKEN_INPUT',
+            requestId,
+          })
+          return
+        }
+      }
       const { task, reused } = await createOrReuseBatchTask({
         type: 'wed_recharge',
         scopeType: 'account',
@@ -5625,7 +5708,6 @@ router.post(
           typeof req.body?.timezone === 'string' && req.body.timezone.trim()
             ? req.body.timezone.trim()
             : 'Asia/Shanghai',
-        dedupeKey: `wed_recharge:account:${id}:${useAppToken ? 'appck' : 'base'}`,
         wedRecharge: {
           count,
           taskId: typeof req.body?.taskId === 'string' ? req.body.taskId.trim() : undefined,
@@ -5636,6 +5718,7 @@ router.post(
           drawAfterRun: req.body?.draw !== false && req.body?.drawAfterRun !== false,
           autoTaskList: true,
           useAppToken,
+          appTokenLogin,
         },
         forceDaily: req.body?.forceDaily === true,
       })
@@ -5750,9 +5833,17 @@ router.post(
       const { info, saved } = await withWedActivityLock(() => withKeyLock(`account:${id}`, async () => {
         const current = await getAccountById(id)
         if (!current?.cookie || current.disabledAt) throw new Error('账号已停用或缺少 CK')
+        const useAppToken = req.body?.useAppToken === true
+        const appTokenLogin =
+          useAppToken &&
+          req.body?.appTokenLogin &&
+          typeof req.body.appTokenLogin === 'object' &&
+          !Array.isArray(req.body.appTokenLogin)
+            ? (req.body.appTokenLogin as Record<string, unknown>)
+            : undefined
         const wedCookie = await prepareWedRechargeCookieForAccount({
           id, cookie: current.cookie, requestHeaders: current.requestHeaders,
-          newHomeUrl: current.newHomeUrl, useAppToken: false,
+          newHomeUrl: current.newHomeUrl, useAppToken, appTokenLogin,
         })
         const info = await wedRechargeQueryPictureInfo({ cookie: wedCookie })
         const saved = await setAccountWedRechargeInfo({ id, info: info as unknown as Record<string, unknown> })
@@ -5823,6 +5914,14 @@ router.post(
         })
         return
       }
+      const useAppToken = req.body?.useAppToken === true
+      const appTokenLogin =
+        useAppToken &&
+        req.body?.appTokenLogin &&
+        typeof req.body.appTokenLogin === 'object' &&
+        !Array.isArray(req.body.appTokenLogin)
+          ? (req.body.appTokenLogin as Record<string, unknown>)
+          : undefined
       await withWedActivityLock(() => withKeyLock(`account:${id}`, async () => {
       const rec = await getAccountById(id)
       if (!rec?.cookie || rec.disabledAt) throw new Error('账号已停用或缺少 CK')
@@ -5833,6 +5932,8 @@ router.post(
           cookie: rec.cookie,
           requestHeaders: rec.requestHeaders,
           newHomeUrl: rec.newHomeUrl,
+          useAppToken,
+          appTokenLogin,
         })
         infoBefore = await wedRechargeQueryPictureInfo({ cookie: wedCookieForInfo })
       } catch {
@@ -5845,7 +5946,8 @@ router.post(
         cookie: rec.cookie,
         requestHeaders: rec.requestHeaders,
         newHomeUrl: rec.newHomeUrl,
-        useAppToken: false,
+        useAppToken,
+        appTokenLogin,
       })
       const draw = await wedRechargeDrawPicture({ cookie: wedCookie, round })
       const queried = await wedRechargeQueryPictureInfo({ cookie: wedCookie })

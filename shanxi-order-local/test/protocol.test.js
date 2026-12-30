@@ -61,6 +61,13 @@ test('自定义业务路径、名称、额外参数和当次 uuid 在实际加�
  await p.call('qqt5gaQryUserQualification',{offerId:'SYNTHETIC'},null,c);assert.equal(requests[1].url,'/h/market/rest/v1/traffic/query');assert.equal(requests[1].data.uuid,undefined);await assert.rejects(p.call('wapLogin',{},null,c),{code:'UNSUPPORTED'});
  await assert.rejects(p.call('qqt5gaSubmitPrcOrder',{}, {uuid:'dynamic-proof'},{...c,orderPath:'https://other.example/order'}),{code:'INVALID_CONFIG'});
 });
+test('金币兑换业务使用明文 ExchangeRest 请求并注入短信凭据',async()=>{
+ const requests=[];const p=new Protocol(async(url,body,headers)=>{requests.push({url,body,headers});return {retCode:'0',retMsg:'兑换成功',data:{lastCoinValue:2}};});
+ const {defaultConfig}=await import('../server/catalog.js');
+ const c={...defaultConfig(),orderProtocol:'plain',queryMode:'none',queryPath:'',orderPath:'goldActice/ExchangeRest',couponsBusiName:'金币兑换',orderParams:{awardID:23,isOpen:'on',paymentType:'PREPAY',wtAcId:'',wtAc:'',regFrom:'JTST'},sms:{...defaultConfig().sms,busiType:'gold'}};
+ const result=await p.call('qqt5gaSubmitPrcOrder',c.orderParams,{uuid:'coin-proof'},c);
+ assert.equal(result.retCode,'0');assert.deepEqual(requests,[{url:'/h/act/rest/v1/goldActice/ExchangeRest',body:{awardID:23,isOpen:'on',paymentType:'PREPAY',wtAcId:'',wtAc:'',regFrom:'JTST',couponsBusiName:'金币兑换',uuid:'coin-proof',busiType:'gold'},headers:{}}]);
+});
 
 test('已订业务与活动固定 act 入口加密；退订和套餐详情按源码明文发送且不重试',async()=>{
  const requests=[];const p=new Protocol(async(url,body,headers)=>{requests.push({url,body,headers});if(url.endsWith('/getRsaPubKey'))return {retCode:'0000',data:hex};if(body.encryptInStr){const {key,data}=open(body,headers);assert.deepEqual(data,{couponsBusiName:'已订业务'});return response({retCode:'0000',data:{}},key);}return {retCode:'0000',data:{}};});
@@ -87,4 +94,9 @@ test('通道探测复用登录公钥，人工验证、业务请求错误不会�
  let calls=[];const p=new Protocol(async(url,body,headers)=>{calls.push(url);if(url.endsWith('/getRsaPubKey')){const e=Error('HTTP 400');e.code='UPSTREAM_UNAVAILABLE';throw e;}if(body.encryptInStr){const {key}=open(body,headers);return response({retCode:'0'},key);}return {retCode:'0'};});p.keys.set('market',hex);await p.call('qryUserOrderInfo');assert.equal(calls.includes('/h/market/rest/v1/rsakey/getRsaPubKey'),false);
  calls=[];const rejected=new Protocol(async url=>{calls.push(url);const e=Error('verification');e.code='OFFICIAL_VERIFICATION_REQUIRED';throw e;});await assert.rejects(rejected.call('qryUserOrderInfo'),{code:'OFFICIAL_VERIFICATION_REQUIRED'});assert.equal(calls.length,1);assert.equal(rejected.subscriptionScope,null);
  calls=[];const businessFails=new Protocol(async url=>{calls.push(url);if(url.endsWith('/getRsaPubKey'))return {retCode:'0000',data:hex};const e=Error('business unavailable');e.code='UPSTREAM_UNAVAILABLE';throw e;});await assert.rejects(businessFails.call('qryUserOrderInfo'),{code:'UPSTREAM_UNAVAILABLE'});assert.equal(calls.some(u=>u.includes('/market/')),false);assert.equal(businessFails.subscriptionScope,'act');
+});
+
+test('SIM认证协议映射到市场登录接口',async()=>{
+ const calls=[];const key=publicKey.export({format:'pem',type:'spki'}).toString();const p=new Protocol(async(path)=>{calls.push(path);return {secretOutId:'-1',encryptOutStr:JSON.stringify({retCode:'0000'})};});
+ p.keys.set('market',key);await p.call('simAuthReq',{pubInfo:{phoneNo:'13900000000'}});assert.equal(calls.at(-1),'/h/market/rest/v1/wapLogin/simAuthReq');
 });

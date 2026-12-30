@@ -8,14 +8,20 @@ import { withKeyLock } from './taskGuards.js'
 import { wedWorker, wedWorkerAlive, withWedActivityLock } from './wedActivityLock.js'
 import { prepareWedRechargeSession, wedRechargeQueryPictureInfo, wedRechargeTradeList, wedRechargeGift,
   wedRechargeReceive, wedRechargeDrawPicture, wedRechargeReceiveCoupon, WedAuthenticationExpired, type WedRechargePictureInfo } from './wedRecharge.js'
-import { PUZZLE_ROUNDS, canDrawPuzzle, ordinaryReady, planPuzzleTarget, puzzleCount, roundComplete, type PuzzleSnapshot } from '../../shared/wedPuzzlePlanner.js'
+import { PUZZLE_ROUNDS, canDrawPuzzle, ordinaryReady, planPuzzleTarget, puzzleCount, roundComplete, type PuzzleSnapshot as PublicSnapshot,
+  type PuzzleJobInput, type PublicPuzzleJob, type PuzzleOperation } from '../../shared/wedPuzzlePlanner.js'
 
-export type PuzzleJobInput = { accountIds: string[]; targetIds: string[]; maxRound: number; redeem: boolean;
-  mode: 'auto' | 'transfer' | 'receive'; from?: string; to?: string; piece?: string; count?: number; token?: string }
-type Checkpoint = { kind: 'gift' | 'draw' | 'redeem' | 'receive'; from?: string; to: string; piece?: string;
+export type InternalPuzzleSnapshot = PublicSnapshot & { info?: WedRechargePictureInfo }
+type Checkpoint = { kind: PuzzleOperation; from?: string; to: string; piece?: string;
   round: number; before: WedRechargePictureInfo; fromBefore?: number; token?: string }
-export type PuzzleJob = { id: string; owner: string; input: PuzzleJobInput; status: 'queued' | 'running' | 'paused' | 'completed' | 'stopped';
-  logs: { at: string; message: string }[]; pool: PuzzleSnapshot[]; completedTargets: string[]; transfersDone?: number; checkpoint?: Checkpoint; createdAt: string; worker?: typeof wedWorker }
+export type PuzzleJob = Omit<PublicPuzzleJob, 'input' | 'pool' | 'pendingOperation'> & {
+  owner: string
+  input: PuzzleJobInput
+  pool: InternalPuzzleSnapshot[]
+  transfersDone?: number
+  checkpoint?: Checkpoint
+  worker?: typeof wedWorker
+}
 type Stored = { id: string; owner: string; status: string; payload: string; cancel: boolean }
 let initialized: Promise<void> | undefined
 const live = new Set<string>()
@@ -51,14 +57,14 @@ export async function latestPuzzleJob(owner: string) {
   const rows = await getPrisma().$queryRaw<{ id: string }[]>`SELECT id FROM "WedPuzzleJob" WHERE owner=${owner} ORDER BY "createdAt" DESC LIMIT 1`
   return rows[0] ? readPuzzleJob(rows[0].id, owner) : null
 }
-export function publicPuzzleJob(job: PuzzleJob | null) {
+export function publicPuzzleJob(job: PuzzleJob | null): PublicPuzzleJob | null {
   if (!job) return null
   // Do not expose gift tokens, CK, card numbers, or upstream raw payloads.
   const { token: _token, ...input } = job.input
   return { id: job.id, input, status: job.status, logs: job.logs, pool: job.pool.map(publicSnapshot),
     completedTargets: job.completedTargets, createdAt: job.createdAt, pendingOperation: job.checkpoint?.kind }
 }
-export function publicSnapshot(row: PuzzleSnapshot) {
+export function publicSnapshot(row: InternalPuzzleSnapshot): PublicSnapshot {
   if (!row.info) return row
   const { raw: _raw, cardNo: _card, ...info } = row.info
   return { ...row, info }
@@ -72,7 +78,7 @@ async function assertOwnership(owner: string, ids: string[]) {
   if (ids.some(id => !allowed.has(id))) throw new Error('号码池账号归属已变更，任务已停止')
 }
 export type PuzzleTransport = {
-  query(id: string): Promise<PuzzleSnapshot>
+  query(id: string): Promise<InternalPuzzleSnapshot>
   tradeList(id: string): Promise<Awaited<ReturnType<typeof wedRechargeTradeList>>>
   gift(id: string, piece: string): Promise<string>
   receive(id: string, token: string): Promise<string>
@@ -103,7 +109,7 @@ export function puzzleTransport(owner: string): PuzzleTransport {
       const current = await getAccountById(id)
       if (!current || (!current.yunpanSession && !current.qqtAccessToken)) throw firstError
       const recovered = await recover10086CookieByYunpan({ rec: current, reason: '周三拼图接口拒绝现有 10086 CK', clearOnYunpanFailure: false })
-      if (!recovered.ok || !recovered.cookie) throw Object.assign(new Error(recovered.message || '云盘 CK 置换 10086 CK 失败，请重新登录'), { code: 'UPSTREAM_ERROR' })
+      if (!recovered.ok || !recovered.cookie) throw Object.assign(new Error(recovered.message || '全球通 SSO 置换 10086 CK 失败，请重新登录'), { code: 'UPSTREAM_ERROR' })
       baseCookie = recovered.cookie
       const session = await prepareWedRechargeSession({ cookie: baseCookie, forceRefresh: true })
       await setAccountWedRechargeCookie({ id, cookie: session.cookie })
@@ -136,7 +142,7 @@ export function puzzleTransport(owner: string): PuzzleTransport {
 }
 export async function queryPuzzlePool(owner: string, ids: string[], transport = puzzleTransport(owner)) {
   await assertOwnership(owner, ids)
-  const pool: PuzzleSnapshot[] = []
+  const pool: InternalPuzzleSnapshot[] = []
   for (const id of ids) {
     try { pool.push(await transport.query(id)) }
     catch (e) {

@@ -28,6 +28,7 @@ export function unseal(data,key){
 }
 const routes=Object.freeze({
  sendSmsCode:['market','wapLogin/sendSmsCode','SIM认证'],wapLogin:['market','wapLogin/login','SIM认证'],
+ simAuthReq:['market','wapLogin/simAuthReq','SIM认证'],
  checkLoginNew:['market','wapLogin/checkLogin','SIM认证'],
  qqt5gaQryUserQualification:['act','qqt5ga/qryUserQualification','全球通5GA加速权益'],
  qrySensitiveTag:['act','sensitive/qryTag','全球通5GA加速权益'],
@@ -82,6 +83,16 @@ export class Protocol {
   }
   const fixedScope=['qryUserOrderInfo','getActRecordInfo'].includes(method);
   let scope=fixedScope?await this.subscriptionEntry():this.scopes.get(preferred)||preferred,key=this.keys.get(scope);
+  if(method==='qqt5gaSubmitPrcOrder'&&c?.orderProtocol==='plain'){
+   if(!proof?.uuid)throw new AppError('VERIFY_REQUIRED','缺少业务验证码凭据');
+   const plain={...payload,couponsBusiName:title,uuid:proof.uuid,busiType:c.sms.busiType,regFrom:c.sms.busiType==='gold'?'JTST':undefined};
+   if(plain.regFrom===undefined)delete plain.regFrom;
+   const response=await this.transport(`/h/${scope}/rest/v1/${endpoint}`,plain,{});
+   const result=response;
+   if(!result||typeof result!=='object'||result.retCode===undefined)throw new AppError('INVALID_RESPONSE','官方未返回有效结果，请稍后核查',502);
+   this.lastResult={operation:method,code:String(result.retCode),message:safeMessage(result.retMsg||''),dataFields:result.data&&typeof result.data==='object'?Object.keys(result.data).filter(k=>!/(cookie|token|secret|password|uuid|sms|phone)/i.test(k)):[],at:new Date().toISOString()};
+   return result;
+  }
   if(!key){
    let result;
    try{result=await this.transport(`/h/${scope}/rest/v1/rsakey/getRsaPubKey`,{},{});}

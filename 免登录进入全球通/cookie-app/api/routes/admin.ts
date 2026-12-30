@@ -1,3 +1,6 @@
+import { activityEgress } from '../services/activityEgress.js'
+import { canInspectActivityEgress } from '../../shared/activityEgress.js'
+import { panelHealth } from '../services/panelHealth.js'
 import crypto from 'node:crypto'
 import { getWedCouponStockMonitorStatus } from '../services/wedCouponStockMonitor.js'
 import { Router, type Request, type Response } from 'express'
@@ -97,6 +100,29 @@ router.get('/wed-coupon-stock-monitor', async (req: Request, res: Response) => {
   } catch {
     res.status(503).json({ ok: false, message: '监控配置或状态文件不可读', requestId })
   }
+})
+
+router.get('/activity-egress', async (req, res, next) => {
+  res.setHeader('Cache-Control', 'private, no-store')
+  try {
+    const admin = await findCurrentAdmin(req)
+    if (!canInspectActivityEgress(admin)) {
+      res.status(admin ? 403 : 401).json({ ok: false, message: '仅本地超级管理员可查看活动出口' })
+      return
+    }
+    res.json({ ok: true, data: await activityEgress() })
+  } catch (error) { next(error) }
+})
+
+router.get('/panel-health', async (req, res, next) => {
+  res.setHeader('Cache-Control', 'private, no-store')
+  try {
+    if (!await findCurrentAdmin(req)) {
+      res.status(401).json({ok:false, message:'请登录管理员账号'})
+      return
+    }
+    res.json({ok:true, data:await panelHealth()})
+  } catch (error) { next(error) }
 })
 
 router.get('/database-maintenance', async (req: Request, res: Response) => {

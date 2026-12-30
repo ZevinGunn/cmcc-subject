@@ -1,10 +1,12 @@
+import type { BasicApiResponse as ApiResp } from '../../shared/apiResponse.js'
 import { Router, type Request, type Response } from 'express'
+import { fail } from './routeError.js'
+import { canQueryAccount, canUnsubscribe } from './accountAccess.js'
 import crypto from 'node:crypto'
 import {
   createBusinessSession,
   deleteBusinessSession,
   getBusinessSession,
-  publicSession,
   queryBroadbandPlans,
   queryBroadbandSubscribedBusiness,
   queryBalanceUserInformation,
@@ -30,7 +32,6 @@ import {
 import {
   getAccountById,
 	  listAccountSummaries,
-	  clearAccountCookie,
 	  upsertAccount,
 	  setAccountCookie,
 	  setAccountCmccAppCookie,
@@ -44,19 +45,11 @@ import {
   type SessionBridgeResult,
 } from '../services/cmccSessionBridge.js'
 import { ensureUsable10086Cookie } from '../services/cmccCookieRecovery.js'
-import { getServiceLoginAccess, isAdminRequest, resolveScopedPermission } from '../services/serviceLoginGuard.js'
-import { bindAccountsToUser, findCurrentUser, listUserAccountSummaries } from '../services/userAuthStore.js'
+import { getServiceLoginAccess, isAdminRequest } from '../services/serviceLoginGuard.js'
+import { bindAccountsToUser, findCurrentUser } from '../services/userAuthStore.js'
 import { persistCmccAccountProfile } from '../services/accountProfile.js'
 
 const router = Router()
-
-type ApiResp<T> =
-  | { ok: true; data: T; requestId?: string; message?: string }
-  | { ok: false; message: string; errorCode?: string; requestId?: string }
-
-function fail(res: Response, status: number, message: string, requestId: string, errorCode = 'ERROR'): void {
-  res.status(status).json({ ok: false, message, errorCode, requestId })
-}
 
 function upstreamFail(res: Response<ApiResp<unknown>>, message: string, requestId: string, errorCode = 'UPSTREAM_ERROR'): void {
   res.status(200).json({ ok: false, message, errorCode, requestId })
@@ -68,43 +61,13 @@ function requireAdmin(req: Request, res: Response, requestId: string): boolean {
   return false
 }
 
-async function canUseAccountForBusinessQuery(req: Request, accountId: string): Promise<{
-  ok: boolean
-  message?: string
-}> {
-  const user = await findCurrentUser(req)
-  if (user) {
-    const accounts = await listUserAccountSummaries(user.id)
-    if (accounts.some((account) => account.id === accountId)) return { ok: true }
-  }
-  if (isAdminRequest(req)) return { ok: true }
-  if (user) {
-    return { ok: false, message: '只能查询当前用户已关联账号' }
-  }
-  return { ok: false, message: '请先登录专属账号' }
-}
-
-async function canUnsubscribeBusiness(req: Request, accountId: string): Promise<boolean> {
-  const user = await findCurrentUser(req)
-  let currentUserOwnsAccount = false
-  if (user && accountId) {
-    const accounts = await listUserAccountSummaries(user.id)
-    currentUserOwnsAccount = accounts.some((account) => account.id === accountId)
-  }
-  return resolveScopedPermission({
-    currentUserOwnsResource: currentUserOwnsAccount,
-    currentUserPermission: Boolean(user?.permissions.businessQuery),
-    isAdmin: isAdminRequest(req),
-  })
-}
-
 async function requireBusinessUnsubscribePermission(
   req: Request,
   res: Response,
   requestId: string,
 ): Promise<boolean> {
   const accountId = String(req.body?.accountId || req.query?.accountId || '').trim()
-  if (await canUnsubscribeBusiness(req, accountId)) return true
+  if (await canUnsubscribe(req, accountId, 'businessQuery')) return true
   fail(res, 403, '当前用户未开启业务退订或撤回权限', requestId, 'BUSINESS_UNSUBSCRIBE_FORBIDDEN')
   return false
 }
@@ -140,15 +103,6 @@ async function requireBusinessIdOverridePermission(req: Request, override: Busin
   return { ok: true }
 }
 
-function formatAccountDisplay(rec?: { phone?: string; displayPhone?: string; label?: string }): string {
-  if (!rec) return '该账号'
-  if (rec.displayPhone && rec.displayPhone.trim()) return rec.displayPhone.trim()
-  const phone = String(rec.phone || '')
-  if (/^1\d{10}$/.test(phone)) return `${phone.slice(0, 3)}****${phone.slice(-4)}`
-  if (rec.label && rec.label.trim()) return rec.label.trim()
-  return '该账号'
-}
-
 async function refreshAccountCookieForBusiness(args: {
   id: string
   rec: Awaited<ReturnType<typeof getAccountById>>
@@ -160,11 +114,10 @@ async function refreshAccountCookieForBusiness(args: {
   }
   const r = await cmccRefreshCookieByHome(args.cookie, args.rec?.requestHeaders, args.rec?.newHomeUrl)
   if (!r.ok || !r.cookie) {
-    await clearAccountCookie({ id: args.id, reason: r.message || 'Cookie 已失效' })
     return {
       ok: false,
-      message: `${formatAccountDisplay(args.rec ?? undefined)} Cookie 已失效，请重新登录`,
-      status: r.status || 'COOKIE_INVALID_CLEARED',
+      message: r.message || '10086 首页校验失败',
+      status: r.status || 'HOME_CHECK_FAILED',
     }
   }
   if (r.cookieUpdated) {
@@ -352,7 +305,7 @@ async function resolveCookie(req: Request, res: Response, requestId: string): Pr
     fail(res, 403, '请从专属入口进入已订业务页面', requestId, 'ACCOUNT_REQUIRED')
     return null
   }
-  const access = await canUseAccountForBusinessQuery(req, accountId)
+  const access = await canQueryAccount(req, accountId, 'businessQuery')
   if (!access.ok) {
     fail(res, 403, access.message || '无权访问该账号', requestId, 'FORBIDDEN')
     return null
@@ -441,7 +394,7 @@ router.post('/accounts/:id/prepare', async (req: Request, res: Response<ApiResp<
   const requestId = crypto.randomUUID()
   try {
     const id = String(req.params.id)
-    const access = await canUseAccountForBusinessQuery(req, id)
+    const access = await canQueryAccount(req, id, 'businessQuery')
     if (!access.ok) return fail(res, 403, access.message || '无权访问该账号', requestId, 'FORBIDDEN')
     const rec = await getAccountById(id)
     if (!rec) return fail(res, 404, '账号不存在', requestId, 'NOT_FOUND')
@@ -466,7 +419,7 @@ router.post('/accounts/:id/prepare', async (req: Request, res: Response<ApiResp<
         session,
         account: toAccountSummary(rec),
         capabilities: {
-          canUnsubscribe: await canUnsubscribeBusiness(req, id),
+          canUnsubscribe: await canUnsubscribe(req, id, 'businessQuery'),
         },
         exchanged: {
           ok: prepared.exchanged?.ok ?? true,

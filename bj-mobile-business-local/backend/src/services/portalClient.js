@@ -1,20 +1,17 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { config } from '../config.js'
-import { requestWithJar } from '../utils/http.js'
 import { logEvent } from '../utils/logger.js'
-import { warmPortalBusinessPage } from './loginClient.js'
-import { ensureWafToken } from './wafClient.js'
+import { sanitizeExternalUrl } from '../utils/http.js'
+import { ensureWafToken, requestInPortalBrowser } from './wafClient.js'
 import {
   aesEcbEncrypt,
-  decodePortalKeyPayload,
+  createPortalKeyMaterial,
   decryptPortalBody,
   encryptPortalBody,
-  encryptPortalKeyWithServerKey,
   encryptReplayVersion,
-  randomPortalKey,
 } from './cryptoService.js'
 
-const MAX_WAF_REDIRECTS = 3
+const pendingRequests = new Map()
 
 function portalHeaders(session, extra = {}, refererPath = '/nwt/portal/packageQuery?ssotouch2017=0') {
   const traceId = randomUUID().replaceAll('-', '')
@@ -31,18 +28,11 @@ function portalHeaders(session, extra = {}, refererPath = '/nwt/portal/packageQu
     'Sec-Fetch-Mode': 'cors',
     'Sec-Fetch-Site': 'same-origin',
     ...(session.accessToken ? { Authorization: `bearer ${session.accessToken}` } : {}),
-    ...(session.wafToken ? { XEbtxIBt: session.wafToken } : {}),
     traceId,
     traceContext,
     traceparent: `00-${traceContext}-${spanId}-01`,
     ...extra,
   }
-}
-
-function withWaf(url, session) {
-  if (!session.wafToken) return url
-  const joiner = url.includes('?') ? '&' : '?'
-  return `${url}${joiner}XEbtxIBt=${encodeURIComponent(session.wafToken)}`
 }
 
 function readWafTokenFromUrl(url) {
@@ -54,39 +44,25 @@ function readWafTokenFromUrl(url) {
   }
 }
 
-export async function initPortalKey(session, options = {}) {
+export async function initPortalKey(session, { request = requestInPortalBrowser, prepare = ensureWafToken } = {}) {
   await logEvent('portal:key:init:start', {
     sessionId: session.id,
     hasWafToken: Boolean(session.wafToken),
-    wafRedirects: options.wafRedirects || 0,
   })
   if (!session.accessToken) {
     return { ok: false, message: '缺少门户 access_token，请先登录', errorCode: 'MISSING_ACCESS_TOKEN' }
   }
-  if (!session.wafToken) {
-    const waf = await ensureWafToken(session)
-    if (!waf.ok) return waf
-  }
-  const url = withWaf(`${config.portalOrigin}/nwt/portal-bff/api/keys/v1.0/get`, session)
-  const res = await requestWithJar({
-    jar: session.jar,
-    url,
+  const waf = await prepare(session)
+  if (!waf.ok) return waf
+  session.portalKey = ''
+  session.dataToken = ''
+  const res = await request(session, {
+    url: `${config.portalOrigin}/nwt/portal-bff/api/keys/v1.0/get`,
     method: 'POST',
     headers: portalHeaders(session),
     data: '',
   })
   if (res.status >= 300 && res.status < 400) {
-    const redirects = options.wafRedirects || 0
-    if (redirects < MAX_WAF_REDIRECTS && isWafRedirectLocation(res.headers?.location)) {
-      await logEvent('portal:key:init:wafRedirect', {
-        sessionId: session.id,
-        redirects,
-        location: res.headers.location,
-      })
-      const handled = await handleWafRedirect(session, res.headers.location)
-      if (!handled.ok) return handled
-      return initPortalKey(session, { wafRedirects: redirects + 1 })
-    }
     return {
       ok: false,
       message: redirectMessage(res, '门户密钥接口', session),
@@ -102,39 +78,31 @@ export async function initPortalKey(session, options = {}) {
     raw = res.data
   }
 
-  const payload = decodePortalKeyPayload(raw?.data || raw?.result || raw)
-  const serverKey = payload?.publicKey || payload?.pubKey || payload?.key || payload?.data || payload
-  const portalKey = randomPortalKey()
-  let dataToken = ''
-  try {
-    dataToken = encryptPortalKeyWithServerKey(portalKey, serverKey)
-  } catch {
-    // Some captured sessions already accept the bootstrap token returned by the page.
-    dataToken = raw?.token || raw?.dataToken || ''
+  if (res.status < 200 || res.status >= 300) {
+    return { ok: false, status: res.status, raw, message: raw?.message || `门户密钥接口 HTTP ${res.status}`, errorCode: 'PORTAL_KEY_HTTP_ERROR' }
   }
-
-  session.portalKey = portalKey
-  session.dataToken = dataToken
-  session.replayVersion = 0
+  try {
+    Object.assign(session, createPortalKeyMaterial(raw))
+  } catch (error) {
+    return { ok: false, status: res.status, raw, message: error.message, errorCode: 'PORTAL_KEY_INVALID' }
+  }
   await logEvent('portal:key:init:done', {
     sessionId: session.id,
     status: res.status,
     hasPortalKey: Boolean(session.portalKey),
     hasDataToken: Boolean(session.dataToken),
-    serverKeyType: typeof serverKey,
-    serverKeyLength: typeof serverKey === 'string' ? serverKey.length : 0,
     dataTokenLength: session.dataToken ? session.dataToken.length : 0,
   })
 
   return {
-    ok: res.status >= 200 && res.status < 300 && Boolean(session.portalKey),
+    ok: true,
     data: { ready: Boolean(session.portalKey), hasDataToken: Boolean(session.dataToken) },
     raw,
     message: session.portalKey ? '' : '初始化门户加密 key 失败',
   }
 }
 
-async function portalPost(session, path, data = {}, options = {}) {
+async function portalPost(session, path, data, options = {}) {
   return portalRequest(session, { method: 'POST', path, data, ...options })
 }
 
@@ -143,6 +111,18 @@ async function portalGet(session, path, params = {}, clearQuery = {}, options = 
 }
 
 async function portalRequest(session, request) {
+  const previous = pendingRequests.get(session.id) || Promise.resolve()
+  const pending = previous.catch(() => null).then(() => performPortalRequest(session, request)).catch((error) => ({
+    ok: false, status: 0, errorCode: error.code || 'PORTAL_REQUEST_FAILED', message: error.message,
+    raw: error.raw || { error: error.message, code: error.code || 'PORTAL_REQUEST_FAILED', responseReceived: false },
+  }))
+  pendingRequests.set(session.id, pending)
+  try { return await pending } finally {
+    if (pendingRequests.get(session.id) === pending) pendingRequests.delete(session.id)
+  }
+}
+
+async function performPortalRequest(session, request) {
   await logEvent('portal:request:start', {
     sessionId: session.id,
     method: request.method,
@@ -150,37 +130,14 @@ async function portalRequest(session, request) {
     hasPortalKey: Boolean(session.portalKey),
     hasWafToken: Boolean(session.wafToken),
   })
-  if (!session.portalBusinessPageWarmed && session.artifact) {
-    await warmPortalBusinessPage(session)
-  }
-  if (!session.wafToken) {
-    const waf = await ensureWafToken(session)
-    if (!waf.ok) return waf
-  }
-  if (!session.portalKey) {
+  const waf = await ensureWafToken(session)
+  if (!waf.ok) return waf
+  if (!session.portalKey || !session.dataToken) {
     const init = await initPortalKey(session)
     if (!init.ok) return init
   }
-  let lastResult = null
-  for (let redirects = 0; redirects <= MAX_WAF_REDIRECTS; redirects += 1) {
-    lastResult = await encryptedPortalRequest(session, request)
-    if (!isRootRedirect(lastResult)) return lastResult
-
-    await logEvent('portal:request:wafRedirect', {
-      sessionId: session.id,
-      method: request.method,
-      path: request.path,
-      redirects,
-      location: lastResult.raw.location,
-      wafTokenLength: session.wafToken ? session.wafToken.length : 0,
-    })
-    const handled = await handleWafRedirect(session, lastResult.raw.location)
-    if (!handled.ok) return handled
-    session.portalKey = ''
-    const init = await initPortalKey(session)
-    if (!init.ok) return init
-  }
-  return lastResult
+  // In particular, never replay commit/SMS requests after a redirect or timeout.
+  return encryptedPortalRequest(session, request)
 }
 
 export async function executePortalActivityStep(session, step) {
@@ -205,7 +162,7 @@ export async function executePortalActivityStep(session, step) {
       : portalGet(session, step.path, step.query || {}, {}, { refererPath })
   }
   const path = query.size ? `${step.path}?${query.toString()}` : step.path
-  return portalPost(session, path, step.body || {}, { refererPath })
+  return portalPost(session, path, step.emptyBody === true ? undefined : step.body || {}, { refererPath })
 }
 
 export function serializePortalQuery(query = {}) {
@@ -230,17 +187,16 @@ async function encryptedPortalRequest(session, request) {
       requestPath = `${requestPath}${requestPath.includes('?') ? '&' : '?'}p=${encryptedParams}`
     }
   }
-  const url = withWaf(`${config.portalOrigin}/nwt${requestPath}`, session)
+  const url = `${config.portalOrigin}/nwt${requestPath}`
   const replayVersion = encryptReplayVersion(session.replayVersion++, session.portalKey)
-  const res = await requestWithJar({
-    jar: session.jar,
+  const res = await requestInPortalBrowser(session, {
     url,
     method: request.method,
     headers: portalHeaders(session, {
       'X-DATA-TOKEN': session.dataToken,
       'X-REPLAY-VERSION': replayVersion,
     }, request.refererPath),
-    data: request.method === 'POST' ? JSON.stringify(encryptPortalBody(request.data || {}, session.portalKey)) : undefined,
+    data: request.method === 'POST' && request.data !== undefined ? JSON.stringify(encryptPortalBody(request.data, session.portalKey)) : undefined,
   })
   if (res.status >= 300 && res.status < 400) {
     return {
@@ -261,21 +217,24 @@ async function encryptedPortalRequest(session, request) {
     try {
       parsed = typeof raw === 'string' ? JSON.parse(raw) : raw
     } catch {
-      parsed = raw
+      return { ok: false, status: res.status, raw, message: '门户响应无法解密', errorCode: 'PORTAL_RESPONSE_DECRYPT_FAILED' }
     }
   }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, status: res.status, raw: parsed ?? raw, message: '门户未返回有效业务响应', errorCode: 'PORTAL_RESPONSE_INVALID' }
+  }
+  return normalizePortalResponse(res, parsed)
+}
+
+export function normalizePortalResponse(res, parsed) {
   const success = res.status >= 200 && res.status < 300
   return {
     ok: success,
-    data: parsed?.data ?? parsed,
+    data: parsed && Object.hasOwn(parsed, 'data') ? parsed.data : parsed,
     raw: parsed,
     status: res.status,
-    message: success ? '' : `门户接口 HTTP ${res.status}`,
+    message: parsed?.message || (success ? '' : `门户接口 HTTP ${res.status}`),
   }
-}
-
-function isRootRedirect(result) {
-  return result?.status === 302 && isWafRedirectLocation(result?.raw?.location)
 }
 
 function isWafRedirectLocation(location) {
@@ -288,84 +247,12 @@ function isWafRedirectLocation(location) {
   }
 }
 
-async function handleWafRedirect(session, location) {
-  await logEvent('portal:wafRedirect:start', {
-    sessionId: session.id,
-    location,
-    tokenInLocation: Boolean(readWafTokenFromUrl(location)),
-  })
-  let currentLocation = location
-  let lastRaw = null
-  for (let redirects = 0; redirects < MAX_WAF_REDIRECTS; redirects += 1) {
-    const token = readWafTokenFromUrl(currentLocation)
-    if (token) session.wafToken = token
-    await logEvent('portal:wafRedirect:follow', {
-      sessionId: session.id,
-      redirects: redirects + 1,
-      location: currentLocation,
-      tokenFromLocation: Boolean(token),
-      tokenLength: token ? token.length : 0,
-    })
-    const res = await requestWithJar({
-      jar: session.jar,
-      url: currentLocation,
-      method: 'GET',
-      headers: {
-        'User-Agent': config.userAgent,
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-        Referer: `${config.portalOrigin}/nwt/portal/packageQuery?ssotouch2017=0`,
-      },
-    })
-    lastRaw = {
-      status: res.status,
-      location: res.headers?.location || '',
-      tokenFromLocation: Boolean(token),
-      redirects: redirects + 1,
-    }
-
-    if (res.status >= 200 && res.status < 300) {
-      await logEvent('portal:wafRedirect:done', { sessionId: session.id, ...lastRaw })
-      return { ok: true, raw: lastRaw, message: '' }
-    }
-
-    if (res.status >= 300 && res.status < 400 && isWafRedirectLocation(res.headers?.location)) {
-      currentLocation = res.headers.location
-      continue
-    }
-
-    if (res.status >= 300 && res.status < 400) {
-      await logEvent('portal:wafRedirect:done', { sessionId: session.id, ...lastRaw })
-      return { ok: true, raw: lastRaw, message: '' }
-    }
-
-    return {
-      ok: false,
-      raw: lastRaw,
-      message: `门户防护跳转落地失败 HTTP ${res.status}`,
-      errorCode: 'WAF_REDIRECT_FAILED',
-    }
-  }
-  if (!session.wafToken) {
-    const waf = await ensureWafToken(session, { force: true })
-    if (!waf.ok) return waf
-  }
-  return {
-    ok: Boolean(session.wafToken),
-    raw: lastRaw,
-    message: session.wafToken ? '' : '门户防护跳转次数过多，未能落地 XEbtxIBt',
-    errorCode: 'WAF_REDIRECT_FAILED',
-  }
-}
-
 function redirectMessage(res, prefix, session) {
   const location = res.headers?.location
   if (res.status === 302 && isWafRedirectLocation(location)) {
-    return session.wafToken
-      ? `${prefix} 被门户防护重定向，当前 XEbtxIBt 可能已失效`
-      : `${prefix} 被门户防护重定向，缺少 XEbtxIBt 防护 token`
+    return `${prefix}返回 HTTP 302，门户要求重新验证会话，请重新登录`
   }
-  return `${prefix} HTTP ${res.status}${location ? ` -> ${location}` : ''}`
+  return `${prefix} HTTP ${res.status}${location ? ` -> ${sanitizeExternalUrl(location)}` : ''}`
 }
 
 function redirectRaw(res, session) {
@@ -381,8 +268,9 @@ function redirectRaw(res, session) {
 }
 
 export async function getOnlineUserInfo(session) {
-  const result = await portalPost(session, '/portal-bff/api/accountsj/v1.0/getOnlineUserInfo', {})
-  if (result.ok) {
+  session.userInfo = null
+  const result = await portalPost(session, '/portal-bff/api/accountsj/v1.0/getOnlineUserInfo', undefined)
+  if (result.ok && result.raw?.success !== false && result.data && typeof result.data === 'object') {
     const data = result.data || {}
     session.userInfo = {
       mobile: data.mobile || data.phoneNum || data.phone || data.tel || '',
@@ -390,8 +278,14 @@ export async function getOnlineUserInfo(session) {
       raw: data,
     }
   }
+  const authenticated = Boolean(session.userInfo?.mobile)
   return {
     ...result,
+    ok: result.ok && authenticated,
+    ...(!authenticated && result.ok ? {
+      message: result.raw?.success === false ? result.message : '门户未返回已登录用户信息',
+      errorCode: result.raw?.success === false ? result.raw?.code || 'PORTAL_LOGIN_REJECTED' : 'PORTAL_USER_INFO_INVALID',
+    } : {}),
     data: session.userInfo,
   }
 }

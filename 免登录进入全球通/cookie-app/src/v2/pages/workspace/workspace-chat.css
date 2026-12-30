@@ -1,0 +1,20 @@
+/* 管理员手机对话页为输入栏预留可视高度。专属页继续沿用原布局。 */
+@media (max-width: 1023px) {
+  .panel-app .panel-workspace [data-chat-layout] {
+    min-height: 0;
+    height: clamp(240px, calc(100dvh - 252px), 720px);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .panel-app .panel-workspace [data-chat-layout] > div {
+    min-height: 0;
+  }
+  .panel-app .panel-workspace [data-chat-layout] [aria-label="对话内容"] {
+    min-height: 0;
+    max-height: none;
+    overscroll-behavior: contain;
+  }
+  .panel-app .panel-workspace [data-chat-layout] textarea {
+    height: clamp(56px, 9dvh, 96px);
+    min-height: 56px;
+  }
+}

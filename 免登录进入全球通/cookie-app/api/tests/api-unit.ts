@@ -64,7 +64,7 @@ import {
   deleteBenefitOrderSession,
   RETAIL_PRODUCT_PRESETS,
 } from '../services/cmccBenefitOrder.js'
-import { __test__ as bmccActivityOrderTest } from '../services/bmccActivityOrder.js'
+import { __test__ as bmccActivityOrderTest, BmccActivityOrderError } from '../services/bmccActivityOrder.js'
 import { __test__ as bmccActivityLoginCacheTest } from '../services/bmccActivityLoginCache.js'
 import { __test__ as broadbandPortalTest } from '../services/broadbandPortalClient.js'
 import { __test__ as broadbandConfigTest } from '../services/broadbandOrderConfigs.js'
@@ -157,7 +157,7 @@ async function run() {
       cookieSource: 'sms',
       yunpanSession,
     } as Parameters<typeof shouldRecover10086CookieByYunpan>[0]),
-    true,
+    false,
   )
   assert.equal(
     shouldRecover10086CookieByYunpan({
@@ -170,14 +170,12 @@ async function run() {
   if (previousYunpanExchangeFlag === undefined) delete process.env.YUNPAN_10086_EXCHANGE_ENABLED
   else process.env.YUNPAN_10086_EXCHANGE_ENABLED = previousYunpanExchangeFlag
 
-  assert.deepEqual(yunpan10086Test.buildQuerySpecTokenV1Payload('13800000000', '017018'), {
+  assert.deepEqual(yunpan10086Test.buildQuerySpecTokenV1Payload('13800000000', '001003'), {
     account: '13800000000',
-    toSourceId: '017018',
+    toSourceId: '001003',
   })
-  assert.deepEqual(yunpan10086Test.buildQuerySpecTokenV2Payload('13800000000', '017018'), {
-    phoneNumber: '13800000000',
-    toSourceId: '017018',
-    commonAccountInfo: { account: '13800000000', accountType: 1 },
+  assert.deepEqual(yunpan10086Test.buildQuerySpecTokenV2Payload('13800000000', '001003'), {
+    toSourceId: '001003',
   })
   assert.throws(() => yunpan10086Test.requireSourceId(''), /SOURCE_ID_REQUIRED/)
   assert.equal(
@@ -200,7 +198,7 @@ async function run() {
     ),
     {
       protocol: 'v1',
-      sourceId: '017018',
+      sourceId: '001003',
       httpStatus: 200,
       success: false,
       code: 'NO_PERMISSION',
@@ -388,6 +386,29 @@ async function run() {
   assert.equal(packagePayload.digest, crypto.createHash('md5').update(`13800138000coc${packagePayload.mobile}`).digest('hex'))
 
   const broadbandKey = '0123456789abcdef'
+  const portalRsa = crypto.generateKeyPairSync('rsa', { modulusLength: 512 })
+  const material = broadbandPortalTest.portalKeyMaterial({ publicKey: 'signed-public', keyCipher: 'signed-key' },
+    (value: unknown) => value === 'signed-public' ? portalRsa.publicKey.export({ type: 'spki', format: 'pem' }).toString() : broadbandKey)
+  assert.equal(material.portalKey, broadbandKey)
+  const padded = crypto.privateDecrypt({ key: portalRsa.privateKey, padding: crypto.constants.RSA_NO_PADDING }, Buffer.from(material.dataToken, 'base64'))
+  assert.equal(padded.subarray(padded.indexOf(0, 2) + 1).toString(), broadbandKey)
+  assert.throws(() => broadbandPortalTest.portalKeyMaterial({ publicKey: 'invalid' }), /PORTAL_KEY_INVALID/)
+
+  const actualRejection = { code: 'PLAN_CONFLICT', message: '当前套餐无法办理', data: { reason: 'CONFLICT', accessToken: 'secret', XEbtxIBt: 'secret' } }
+  const bmccError = new BmccActivityOrderError(actualRejection.message, 'CUSTOM_ORDER_COMMIT_REJECTED', 424, actualRejection)
+  assert.deepEqual(bmccError.response, { ...actualRejection, data: { reason: 'CONFLICT' } })
+  const rejectedOrder = bmccActivityOrderTest.resultFromRemote({ accepted: true, status: 'accepted', success: false, uncertain: false, code: '99', message: '业务办理失败', response: actualRejection, resultResponse: { resultCode: '99' } })
+  assert.equal(rejectedOrder.success, false)
+  assert.equal(rejectedOrder.code, '99')
+  assert.equal(rejectedOrder.message, '业务办理失败')
+  assert.deepEqual(rejectedOrder.details.resultResponse, { resultCode: '99' })
+  assert.equal(JSON.stringify(rejectedOrder).includes('secret'), false)
+  assert.equal(bmccActivityOrderTest.resultFromRemote({ success: false, uncertain: true }).uncertain, true)
+
+  const finalFailure = qqtPremiumBroadbandTest.orderOutcome({ ok: true, status: 200, raw: { success: true, code: 'bizSuccess', message: '业务操作成功', data: { resultCode: '99', resultDesc: '资源不足' } } })
+  assert.deepEqual(finalFailure, { success: false, uncertain: false, code: '99', message: '资源不足' })
+  assert.equal(qqtPremiumBroadbandTest.orderOutcome({ ok: true, status: 200, raw: { code: 'bizSuccess', data: { code: 'success', resultMsg: 'false' } } }).success, false)
+  assert.equal(qqtPremiumBroadbandTest.orderOutcome({ ok: true, status: 200, raw: { code: 'bizSuccess', data: { code: 'success', data: { resultCode: '00', resultDesc: '办理成功' } } } }).success, true)
   const broadbandPlaintext = JSON.stringify({ PACKAGECODE: 'AJ', count: 2 })
   assert.equal(
     broadbandPortalTest.aesEcbDecrypt(broadbandPortalTest.aesEcbEncrypt(broadbandPlaintext, broadbandKey), broadbandKey),

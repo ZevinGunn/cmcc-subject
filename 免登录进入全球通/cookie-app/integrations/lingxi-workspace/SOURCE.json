@@ -1,0 +1,17 @@
+{
+  "repository": "https://github.com/pppyl/lingxi-workspace",
+  "revision": "ecb1431387a8a74487c5f5e7e9a8fbc7a6641807",
+  "tag": "v1.9.1",
+  "retrievedAt": "2026-11-18",
+  "license": "No project-level license found; retain provenance and third-party notices; review before redistribution.",
+  "files": {
+    "app_login.py": "a051e343d94d70727c8599316f7dd1d3d9a0d32484d252cee17ae2e52afd6398",
+    "lingxi_client.py": "b8696d6505607fe2b0696cba1e747c857a39f5c980e27f59a59dc11c59da1f6f",
+    "app_login_public_key.json": "a3be0fb53df657ad31a9c89eafaa08e12e4630ddac8ca371e59aff2b66ebab7e",
+    "THIRD_PARTY_NOTICES.md": "f1ae1119e3b54359db2fb9c6d13fc2d0590a4300afe723046db7538fb26f6936",
+    "tests/test_app_login.py": {
+      "localPath": "tests/test_upstream_app_login.py",
+      "sha256": "d20613956031afb77c326b9c2190b6c3b304c643b051bc1c60cd811b7dcad86a"
+    }
+  }
+}

@@ -47,6 +47,7 @@ try {
     const result = await cmccRefreshCookieByHome(cookie)
     assert.equal(result.ok, false)
     assert.match(result.message!, /未通过登录校验/)
+    assert.equal(result.errorCode, scenario.status === 302 ? 'HOME_REDIRECT' : 'HOME_PARSE_FAILED')
     assert.equal(result.message!.includes('<html>'), false)
   }
   responses.push({ status: 200, body: validHome, headers: { 'set-cookie': ['shareToken=refreshed; Path=/'] } })

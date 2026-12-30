@@ -1,5 +1,8 @@
+import type { BasicApiResponse as ApiResp } from '../../shared/apiResponse.js'
 import crypto from 'node:crypto'
 import { Router, type Request, type Response } from 'express'
+import { fail } from './routeError.js'
+import { canQueryAccount, canUnsubscribe } from './accountAccess.js'
 import { getAccountById, setAccountCmccAppCookie, toAccountSummary } from '../services/accountsStore.js'
 import { ensureUsable10086Cookie } from '../services/cmccCookieRecovery.js'
 import {
@@ -12,53 +15,8 @@ import {
   validateShopCookie,
 } from '../services/cmccShopBusiness.js'
 import { exchange10086CookieToShop } from '../services/cmccShopSession.js'
-import { isAdminRequest, resolveScopedPermission } from '../services/serviceLoginGuard.js'
-import { findCurrentUser, listUserAccountSummaries } from '../services/userAuthStore.js'
 
 const router = Router()
-
-type ApiResp<T> =
-  | { ok: true; data: T; requestId?: string; message?: string }
-  | { ok: false; message: string; errorCode?: string; requestId?: string }
-
-function fail(
-  res: Response,
-  status: number,
-  message: string,
-  requestId: string,
-  errorCode = 'ERROR',
-): void {
-  res.status(status).json({ ok: false, message, errorCode, requestId })
-}
-
-async function canUseAccount(req: Request, accountId: string): Promise<{
-  ok: boolean
-  message?: string
-}> {
-  const user = await findCurrentUser(req)
-  if (user) {
-    const accounts = await listUserAccountSummaries(user.id)
-    if (accounts.some((account) => account.id === accountId)) return { ok: true }
-  }
-  if (isAdminRequest(req)) return { ok: true }
-  return user
-    ? { ok: false, message: '只能操作当前用户已关联账号' }
-    : { ok: false, message: '请先登录专属账号' }
-}
-
-async function canUnsubscribeShopBusiness(req: Request, accountId: string): Promise<boolean> {
-  const user = await findCurrentUser(req)
-  let currentUserOwnsAccount = false
-  if (user && accountId) {
-    const accounts = await listUserAccountSummaries(user.id)
-    currentUserOwnsAccount = accounts.some((account) => account.id === accountId)
-  }
-  return resolveScopedPermission({
-    currentUserOwnsResource: currentUserOwnsAccount,
-    currentUserPermission: Boolean(user?.permissions.shopQuery),
-    isAdmin: isAdminRequest(req),
-  })
-}
 
 async function requireShopUnsubscribePermission(
   req: Request,
@@ -66,7 +24,7 @@ async function requireShopUnsubscribePermission(
   requestId: string,
 ): Promise<boolean> {
   const accountId = String(req.body?.accountId || '').trim()
-  if (await canUnsubscribeShopBusiness(req, accountId)) return true
+  if (await canUnsubscribe(req, accountId, 'shopQuery')) return true
   fail(res, 403, '当前用户未开启商城业务退订权限', requestId, 'SHOP_UNSUBSCRIBE_FORBIDDEN')
   return false
 }
@@ -82,7 +40,7 @@ async function resolveSession(
     fail(res, 400, '缺少查询会话或账号参数', requestId, 'BAD_REQUEST')
     return null
   }
-  const access = await canUseAccount(req, accountId)
+  const access = await canQueryAccount(req, accountId, 'shopQuery')
   if (!access.ok) {
     fail(res, 403, access.message || '无权访问该账号', requestId, 'FORBIDDEN')
     return null
@@ -103,7 +61,7 @@ router.post('/accounts/:id/prepare', async (req: Request, res: Response<ApiResp<
   const requestId = crypto.randomUUID()
   try {
     const accountId = String(req.params.id || '').trim()
-    const access = await canUseAccount(req, accountId)
+    const access = await canQueryAccount(req, accountId, 'shopQuery')
     if (!access.ok) return fail(res, 403, access.message || '无权访问该账号', requestId, 'FORBIDDEN')
     const account = await getAccountById(accountId)
     if (!account) return fail(res, 404, '账号不存在', requestId, 'NOT_FOUND')
@@ -166,7 +124,7 @@ router.post('/accounts/:id/prepare', async (req: Request, res: Response<ApiResp<
         session,
         account: toAccountSummary(account),
         capabilities: {
-          canUnsubscribe: await canUnsubscribeShopBusiness(req, accountId),
+          canUnsubscribe: await canUnsubscribe(req, accountId, 'shopQuery'),
         },
         exchanged: {
           message: `${usable.message || '10086 CK 已刷新'}，${exchanged.message || '商城登录态已置换'}`,
@@ -265,7 +223,7 @@ router.delete('/session/:id', async (req: Request, res: Response<ApiResp<unknown
   const requestId = crypto.randomUUID()
   const session = getShopSession(String(req.params.id || ''))
   if (session) {
-    const access = await canUseAccount(req, session.accountId)
+    const access = await canQueryAccount(req, session.accountId, 'shopQuery')
     if (!access.ok) return fail(res, 403, access.message || '无权访问该会话', requestId, 'FORBIDDEN')
     deleteShopSession(session.id)
   }

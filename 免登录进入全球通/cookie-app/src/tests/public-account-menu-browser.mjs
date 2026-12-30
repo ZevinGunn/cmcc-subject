@@ -4,6 +4,7 @@ import { chromium } from 'playwright'
 import { exercisePhoneInput } from './phone-input-browser-helpers.mjs'
 
 const base = process.env.ACCOUNT_MENU_TEST_BASE || 'http://127.0.0.1:17402'
+assert.match(base, /^http:\/\/(127\.0\.0\.1|localhost):\d+$/)
 const output = process.env.ACCOUNT_MENU_SCREENSHOTS || '/tmp/cookie-account-menu-ui-20261013'
 await fs.mkdir(output, { recursive: true })
 const browser = await chromium.launch({ executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true })
@@ -27,14 +28,20 @@ const accounts = [
 const announcements = { announcements: [], unreadCount: 0, popupAnnouncement: null, serverDay: '2026-10-13' }
 try {
   for (const [width, height] of [[1440, 1000], [390, 844], [390, 568]]) {
-    const page = await browser.newPage({ viewport: { width, height } })
+    const page = await browser.newPage({ serviceWorkers: 'block', viewport: { width, height } })
     const calls = []
     const runtimeAccounts = structuredClone(accounts)
     let failCapp = false
     let failCmcc = true
     page.on('pageerror', error => pageErrors.push(error.message))
-    await page.addInitScript(() => localStorage.setItem('cmcc_public_onboarding_v2_mock-user', 'done'))
-    await page.route('**/*', async route => {
+    const stored = height === 568 ? '{' : JSON.stringify({ appTokenInput: 'fixture', sid: 'test', userCheckId: 7 })
+    await page.addInitScript(value => {
+      localStorage.setItem('cmcc_public_onboarding_v2_mock-user', 'done')
+      localStorage.setItem('wed_recharge_app_token_config', value)
+    }, stored)
+    // 跳转动作会打开新标签页。整个测试上下文都需拦截首个外部请求。
+    await page.context().routeWebSocket('**/*', socket => socket.close())
+    await page.context().route('**/*', async route => {
       const url = new URL(route.request().url())
       if (url.origin !== base) { await route.abort(); return }
       if (!url.pathname.startsWith('/api/')) { await route.continue(); return }
@@ -73,6 +80,10 @@ try {
     const cloud = page.locator('[data-account-id="cloud"]')
     await cloud.waitFor()
     assert.ok((await cloud.innerText()).includes('已登录'))
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('wed_recharge_app_token_config'))),
+      height === 568
+        ? { enabled: false, appTokenInput: '', sid: '', userCheckId: '' }
+        : { enabled: true, appTokenInput: 'fixture', sid: 'test', userCheckId: '' })
     assert.equal((await cloud.innerText()).includes('过期'), false)
     assert.equal((await cloud.innerText()).includes('旧10086'), false)
     assert.equal(await cloud.getByRole('button', { name: '跳转云手机' }).count(), 0)
@@ -123,6 +134,31 @@ try {
       const popup = await popupPromise
       await popup.close()
     }
+    // 模拟浏览器阻止旧接口写入。失败后保留弹窗，重试只复制已生成的链接。
+    menu = await open()
+    await menu.getByRole('menuitem', { name: '跳转云应用', exact: true }).click()
+    const dialog = page.getByRole('alertdialog')
+    await dialog.waitFor()
+    const copy = dialog.getByRole('button', { name: '复制链接', exact: true })
+    const generationCount = () => calls.filter(call => call.path.endsWith('/yunpan/business-link')).length
+    const beforeCopy = generationCount()
+    assert.ok(beforeCopy > 0)
+    const fields = await page.locator('textarea').count()
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true })
+      document.execCommand = () => { throw new Error('模拟浏览器拒绝复制') }
+    })
+    await copy.click()
+    await page.getByRole('status').filter({ hasText: '模拟浏览器拒绝复制' }).waitFor()
+    assert.ok(await dialog.isVisible())
+    assert.equal(await page.locator('textarea').count(), fields)
+    await page.evaluate(() => { document.execCommand = command => command === 'copy' })
+    await copy.click()
+    await dialog.waitFor({ state: 'hidden' })
+    await page.getByRole('status').filter({ hasText: '跳转链接已复制' }).waitFor()
+    assert.equal(await page.locator('textarea').count(), fields)
+    assert.equal(generationCount(), beforeCopy)
+    await page.evaluate(() => { delete navigator.clipboard; delete document.execCommand })
     menu = await open()
     await menu.getByRole('menuitem', { name: '置换全球通 Token', exact: true }).click()
     await page.getByRole('status').filter({ hasText: '全球通 Token 已更新' }).waitFor()

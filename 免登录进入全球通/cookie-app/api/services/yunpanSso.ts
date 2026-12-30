@@ -1,16 +1,31 @@
+import { isQqtTokenAuthenticated, requestQqtLoginStatus } from './qqtLoginStatus.js'
 import crypto from 'node:crypto'
-import fs from 'node:fs'
-import { chromium, devices } from 'playwright'
 import { httpsRequestText } from './cmccHttp.js'
-import { issueYunpanBusinessTicket, YunpanAuthenticationExpired } from './yunpan10086.js'
+import { issueYunpanBusinessTicket, isRetryableYunpanNetworkError, YunpanAuthenticationExpired, YunpanTicketPermissionDenied } from './yunpan10086.js'
 import { getAccountById, setAccountQqtToken, setAccountCookie, setAccountActivationInfo, touchAccountQqtTokenCheckedAt, recordAccountYunpanVerification } from './accountsStore.js'
 import type { AccountRecord, YunpanSessionRecord } from './accountsStore.js'
 
 export type YunpanDestination = 'global' | 'cloudphone' | 'capp'
+export type YunpanQqtTarget = 'zone' | 'xingdong'
+
+const QQT_QQT_SSO = 'https://qqt.cmicrwx.cn/2016tyjf/xhmqqthy/new/ssoTokenLogin.action'
+const QQT_ZONE_BACK_URL = 'https://qqt.cmicrwx.cn/2016tyjf/xhmqqthy/res/wap/index2.html?sspId=75983'
+const QQT_XINGDONG_BACK_URL = 'https://qqt.cmicrwx.cn/2016tyjf/xdractivity?sspId=66050'
+
+function qqtBackUrl(target: YunpanQqtTarget): string {
+  return target === 'zone' ? QQT_ZONE_BACK_URL : QQT_XINGDONG_BACK_URL
+}
+
+export function buildYunpanQqtUrl(ticket: string, target: YunpanQqtTarget): string {
+  if (!ticket || /[\r\n;]/.test(ticket)) throw new Error('全球通票据无效')
+  const url = new URL(QQT_QQT_SSO)
+  url.search = new URLSearchParams({ token: ticket, targetSourceId: '001191', enableShare: '1', backUrl: qqtBackUrl(target) }).toString()
+  return url.toString()
+}
 
 export function buildYunpanGlobalUrl(ticket: string, campaign = '66050'): string {
   if (!/^\d{3,12}$/.test(campaign)) throw new Error('全球通活动编号无效')
-  const url = new URL('https://qqt.cmicrwx.cn/2016tyjf/xhmqqthy/new/ssoTokenLogin.action')
+  const url = new URL(QQT_QQT_SSO)
   url.search = new URLSearchParams({ token: ticket, targetSourceId: '001191', enableShare: '1',
     backUrl: `https://qqt.cmicrwx.cn/2016tyjf/xdractivity?sspId=${campaign}` }).toString()
   return url.toString()
@@ -41,16 +56,43 @@ async function cloudPhoneRequest(path: string, body: unknown, token = '') {
 }
 
 export async function buildYunpanBusinessLink(session: YunpanSessionRecord, target: YunpanDestination, campaign?: string, onAuthenticated?: () => Promise<void>) {
-  const ticket = await issueYunpanBusinessTicket(session, target === 'global' ? '001191' : '001216')
+  // 001003 is the cloud service audience used by the current official QQT
+  // SSO flow.  001191 belongs to the subsequent QQT URL, not this request.
+  const ticket = await issueYunpanBusinessTicket(session, target === 'global' ? '001003' : '001216')
   await onAuthenticated?.()
   if (target !== 'global') return buildCloudBusinessLink(ticket, target)
   return { ssoUrl: buildYunpanGlobalUrl(ticket, campaign), source: 'fresh-yunpan-sso', generatedAt: new Date().toISOString(), target }
+}
+
+export async function buildYunpanQqtLink(
+  session: YunpanSessionRecord,
+  target: YunpanQqtTarget,
+  onAuthenticated?: () => Promise<void>,
+) {
+  const ticket = await issueYunpanBusinessTicket(session, '001003')
+  await onAuthenticated?.()
+  return {
+    ssoUrl: buildYunpanQqtUrl(ticket, target),
+    source: 'fresh-yunpan-sso',
+    generatedAt: new Date().toISOString(),
+    target,
+  }
 }
 
 export async function buildAccountYunpanBusinessLink(rec: AccountRecord, target: YunpanDestination, campaign?: string) {
   if (rec.disabledAt || !rec.yunpanSession) throw new Error('请先完成云盘登录并启用账号')
   try {
     return await buildYunpanBusinessLink(rec.yunpanSession, target, campaign, () => recordAccountYunpanVerification(rec, true))
+  } catch (error) {
+    if (error instanceof YunpanAuthenticationExpired) await recordAccountYunpanVerification(rec, false)
+    throw error
+  }
+}
+
+export async function buildAccountYunpanQqtLink(rec: AccountRecord, target: YunpanQqtTarget) {
+  if (rec.disabledAt || !rec.yunpanSession) throw new Error('请先完成云盘登录并启用账号')
+  try {
+    return await buildYunpanQqtLink(rec.yunpanSession, target, () => recordAccountYunpanVerification(rec, true))
   } catch (error) {
     if (error instanceof YunpanAuthenticationExpired) await recordAccountYunpanVerification(rec, false)
     throw error
@@ -75,82 +117,128 @@ let activeBrowsers = 0
 export class YunpanGlobalLoginUnconfirmed extends Error {
   constructor() { super('全球通未确认登录，票据可能已失效，请重新登录或重试'); this.name = 'YunpanGlobalLoginUnconfirmed' }
 }
-const browserQueue: Array<() => void> = []
-async function acquireBrowserSlot() {
-  if (activeBrowsers < 2) { activeBrowsers += 1; return }
-  if (browserQueue.length >= 20) throw new Error('全球通置换队列已满，请稍后重试')
-  await new Promise<void>((resolve) => browserQueue.push(resolve))
-}
-function releaseBrowserSlot() {
-  const next = browserQueue.shift()
-  if (next) next()
-  else activeBrowsers -= 1
-}
-// Each exchange starts without historical cookies. The official H5 initialization
-// and checkLoginStatus response, together with a newly issued cookie, prove login.
-export async function exchangeYunpanGlobalToken(session: YunpanSessionRecord, onAuthenticated?: () => Promise<void>): Promise<string> {
-  const executablePath = process.env.YUNPAN_CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-  if (!fs.existsSync(executablePath)) throw new Error('未找到用于全球通置换的 Chrome')
-  await acquireBrowserSlot()
-  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    // Ticket issuance proves the cloud credential, independently of the target
-    // site's availability or whether its browser login subsequently succeeds.
-    const { ssoUrl } = await buildYunpanBusinessLink(session, 'global', undefined, onAuthenticated)
-    browser = await chromium.launch({ executablePath, headless: true, args: ['--no-proxy-server'] })
-    const context = await browser.newContext({ ...devices['iPhone 13'], locale: 'zh-CN', acceptDownloads: false })
-    const page = await context.newPage()
-    await page.route('**/*', (route) => {
-      const request = route.request()
-      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
-        const url = new URL(request.url())
-        if (url.protocol !== 'https:' || url.hostname !== 'qqt.cmicrwx.cn' || url.port || url.username || url.password) return route.abort()
+
+function sanitizeSsoError(error: unknown): { name: string; message: string } {
+  const name = error instanceof Error && error.name ? error.name : 'UnknownError'
+  let message = error instanceof Error ? error.message : String(error)
+  // Upstream errors can echo the complete navigation URL. Keep diagnostics
+  // useful without persisting SSO tickets or other query credentials.
+  message = message
+    .replace(/https?:\/\/[^\s)]+/gi, (value) => {
+      try {
+        const url = new URL(value)
+        for (const key of ['token', 'netToken', 'ssoToken', 'access_token', 'ticket']) {
+          if (url.searchParams.has(key)) url.searchParams.set(key, '[redacted]')
+        }
+        return url.toString()
+      } catch {
+        return '[redacted-url]'
       }
-      return route.continue()
     })
-    const result = new Promise<boolean>((resolve) => {
-      page.on('response', async (response) => {
-        const url = new URL(response.url())
-        if (url.hostname !== 'qqt.cmicrwx.cn' || url.pathname !== '/2016tyjf/xhmqqthy/checkLoginStatus.action') return
-        try { resolve(response.status() === 200 && (await response.json()).status === '1') } catch { resolve(false) }
-      })
-    })
-    const timeout = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 40000) })
-    const success = await Promise.race([page.goto(ssoUrl, { waitUntil: 'domcontentloaded', timeout: 20000 }).then(() => result), timeout])
-    const cookies = await context.cookies('https://qqt.cmicrwx.cn/2016tyjf/xhmqqthy/checkLoginStatus.action')
-    const token = cookies.find((cookie) => cookie.name === 'access_token')?.value
-    console.info('[yunpan-global]', JSON.stringify({ success: success && !!token, freshContext: true, cookieNames: cookies.map(c => c.name) }))
-    if (!success || !token) throw new YunpanGlobalLoginUnconfirmed()
+    .replace(/(token|netToken|ssoToken|access_token|ticket)=([^&\s]+)/gi, '$1=[redacted]')
+  return { name, message: message.slice(0, 500) }
+}
+function mergeQqtCookieJar(jar: Map<string, string>, response: { headers: Record<string, string | string[] | undefined> }) {
+  const raw = response.headers['set-cookie']
+  for (const line of Array.isArray(raw) ? raw : raw ? [raw] : []) {
+    const pair = line.split(';', 1)[0]
+    const index = pair.indexOf('=')
+    if (index <= 0) continue
+    const name = pair.slice(0, index).trim()
+    const value = pair.slice(index + 1).trim()
+    if (!/^[\w.-]+$/.test(name) || /[\r\n;]/.test(value)) continue
+    if (value) jar.set(name, value)
+    else jar.delete(name)
+  }
+}
+
+function qqtCookieHeader(jar: Map<string, string>) {
+  return [...jar].map(([name, value]) => `${name}=${value}`).join('; ')
+}
+
+function mergeCookieHeader(jar: Map<string, string>, cookieHeader: string | undefined) {
+  if (!cookieHeader) return
+  for (const part of cookieHeader.split(';')) {
+    const index = part.indexOf('=')
+    if (index <= 0) continue
+    const name = part.slice(0, index).trim()
+    const value = part.slice(index + 1).trim()
+    if (/^[\w.-]+$/.test(name) && value) jar.set(name, value)
+  }
+}
+
+function assertQqtNavigationUrl(value: string) {
+  const url = new URL(value)
+  if (url.protocol !== 'https:' || url.hostname !== 'qqt.cmicrwx.cn' || url.port || url.username || url.password) {
+    throw new Error('全球通 SSO 返回了非官方跳转地址')
+  }
+  return url.toString()
+}
+
+// The official SSO endpoint issues access_token on the first 302 response. A
+// direct, cookie-preserving HTTP flow is more reliable for the PM2 service than
+// launching a desktop Chrome process, while the final status endpoint still
+// confirms the newly issued session.
+export async function exchangeYunpanGlobalToken(
+  session: YunpanSessionRecord,
+  onAuthenticated?: () => Promise<void>,
+  onQqtSessionCookie?: (cookie: string) => Promise<void> | void,
+): Promise<string> {
+  let phase = 'issue_ticket'
+  try {
+    const { ssoUrl } = await buildYunpanBusinessLink(session, 'global', undefined, onAuthenticated)
+    phase = 'navigate_and_verify'
+    const jar = new Map<string, string>()
+    let url = assertQqtNavigationUrl(ssoUrl)
+    for (let hop = 0; hop < 5; hop += 1) {
+      const response = await httpsRequestText({ url, method: 'GET', headers: {
+        ...(jar.size ? { Cookie: qqtCookieHeader(jar) } : {}),
+        'Accept-Encoding': 'gzip, deflate',
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'X-Requested-Source': 'com.chinamobile.mcloud',
+        'X-Requested-with': 'cn.10086.mobileClouds',
+        'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) MCloudApp/13.1.1 iPad AppLanguage/zh-CN',
+      }, timeoutMs: 15000 })
+      mergeQqtCookieJar(jar, response)
+      mergeCookieHeader(jar, response.headers['cookie'] as string | undefined)
+      if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
+        url = assertQqtNavigationUrl(new URL(String(response.headers.location), url).toString())
+        continue
+      }
+      if (response.statusCode !== 200) throw new Error('全球通 SSO 页面访问失败')
+      break
+    }
+    const token = jar.get('access_token')
+    if (!token) throw new YunpanGlobalLoginUnconfirmed()
+    const status = await requestQqtLoginStatus(qqtCookieHeader(jar))
+    let payload: { status?: unknown } = {}
+    try { payload = JSON.parse(status.bodyText) } catch { /* handled below */ }
+    const success = status.statusCode === 200 && String(payload.status) === '1'
+    console.info('[yunpan-global]', JSON.stringify({ success, freshContext: true, cookieNames: [...jar.keys()] }))
+    if (!success) throw new YunpanGlobalLoginUnconfirmed()
+    // The subsequent getCmpSSOTokenNew.action request depends on the complete
+    // QQT session created by this navigation, including JSESSIONID and the
+    // page cookies issued after access_token. Keep it encrypted at rest and
+    // never expose it through account summaries or logs.
+    await onQqtSessionCookie?.(qqtCookieHeader(jar))
     return token
   } catch (error) {
-    // Browser exceptions may include the navigation URL containing credentials.
-    if (error instanceof YunpanAuthenticationExpired) throw error
+    console.warn('[yunpan-global]', JSON.stringify({ phase, ...sanitizeSsoError(error) }))
+    if (error instanceof YunpanAuthenticationExpired || error instanceof YunpanTicketPermissionDenied) throw error
     if (error instanceof Error && error.message.startsWith('全球通未确认')) throw error
-    throw new Error('全球通置换失败，请检查云盘会话、Chrome 与网络后重试')
-  } finally {
-    clearTimeout(timer)
-    await browser?.close().catch(() => {})
-    releaseBrowserSlot()
+    if (error instanceof Error && error.message.startsWith('全球通 SSO')) throw error
+    if (isRetryableYunpanNetworkError(error)) {
+      const code = (error as { code?: unknown }).code
+      if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
+        throw new Error('云盘目标票据请求 DNS 解析失败，请稍后重试')
+      }
+      throw new Error('云盘目标票据请求网络暂不可用，请稍后重试')
+    }
+    throw new Error('全球通置换失败，请检查云盘会话和网络后重试')
   }
 }
 
 const inFlight = new Map<string, Promise<AccountRecord>>()
-
-// The direct QQT landing can reject a cloud ticket even after cloud accepted
-// it. Use a separately issued WX-audience ticket, never reuse a consumed ticket.
-export async function exchangeYunpanGlobalViaWx(session: YunpanSessionRecord, phone: string) {
-  const ticket = await issueYunpanBusinessTicket(session, '017018')
-  // Lazy loading avoids the QQT -> cloud renewal module cycle.
-  const { collect10086CookieByQqtTicket, isQqtTokenAuthenticated } = await import('./qqtSso.js')
-  const { qqtReplaceToken } = await import('./qqtSign.js')
-  const wx = await collect10086CookieByQqtTicket({ ticket, phone })
-  const global = await qqtReplaceToken({ cmccCookie: wx.cookie })
-  if (!global.ok || !global.accessToken) throw new Error('云盘置换的 10086 登录有效，但全球通未返回有效 Token')
-  // qqtReplaceToken alone does not prove the returned token is authenticated.
-  if (!await isQqtTokenAuthenticated(global.accessToken)) throw new Error('全球通未确认新的登录状态')
-  return { ...wx, accessToken: global.accessToken }
-}
 
 type GlobalTokenDependencies = {
   isAuthenticated?: (token: string) => Promise<boolean>
@@ -159,16 +247,15 @@ type GlobalTokenDependencies = {
   setAccountQqtToken: typeof setAccountQqtToken
   touchAccountQqtTokenCheckedAt: typeof touchAccountQqtTokenCheckedAt
   getAccountById: typeof getAccountById
-  exchangeViaWx?: typeof exchangeYunpanGlobalViaWx
   setAccountCookie?: typeof setAccountCookie
   setAccountActivationInfo?: typeof setAccountActivationInfo
 }
 
 export async function ensureYunpanGlobalToken(rec: AccountRecord, force = false, dependencies: GlobalTokenDependencies = {
   exchangeYunpanGlobalToken, recordAccountYunpanVerification, setAccountQqtToken,
-  touchAccountQqtTokenCheckedAt, getAccountById, exchangeViaWx: exchangeYunpanGlobalViaWx,
+  touchAccountQqtTokenCheckedAt, getAccountById,
   setAccountCookie, setAccountActivationInfo,
-  isAuthenticated: async (token) => (await import('./qqtSso.js')).isQqtTokenAuthenticated(token),
+  isAuthenticated: isQqtTokenAuthenticated,
 }): Promise<AccountRecord> {
   if (rec.disabledAt) throw new Error('账号已禁用，请先启用账号')
   if (!rec.yunpanSession) return rec
@@ -189,15 +276,13 @@ export async function ensureYunpanGlobalToken(rec: AccountRecord, force = false,
       return dependencies.touchAccountQqtTokenCheckedAt({ id: rec.id })
     }
     let token: string
-    let wx: Awaited<ReturnType<typeof exchangeYunpanGlobalViaWx>> | undefined
+    let qqtSessionCookie: string | undefined
     try {
-      try {
-        token = await dependencies.exchangeYunpanGlobalToken(rec.yunpanSession!, () => dependencies.recordAccountYunpanVerification(rec, true))
-      } catch (error) {
-        if (!(error instanceof YunpanGlobalLoginUnconfirmed) || !dependencies.exchangeViaWx) throw error
-        wx = await dependencies.exchangeViaWx(rec.yunpanSession!, rec.phone)
-        token = wx.accessToken
-      }
+      token = await dependencies.exchangeYunpanGlobalToken(
+        rec.yunpanSession!,
+        () => dependencies.recordAccountYunpanVerification(rec, true),
+        cookie => { qqtSessionCookie = cookie },
+      )
     } catch (error) {
       if (error instanceof YunpanAuthenticationExpired) await dependencies.recordAccountYunpanVerification(rec, false)
       throw error
@@ -207,14 +292,7 @@ export async function ensureYunpanGlobalToken(rec: AccountRecord, force = false,
         current.yunpanSessionUpdatedAt !== rec.yunpanSessionUpdatedAt) {
       throw new Error('云盘登录已变更，未覆盖新的凭据，请重新操作')
     }
-    if (wx && current.cookie === rec.cookie && current.lastLoginAt === rec.lastLoginAt) {
-      await dependencies.setAccountCookie?.({ id: rec.id, cookie: wx.cookie,
-        ssoCookieExpireAt: wx.cookieExpireAt, newHomeUrl: 'https://wx.10086.cn/website/spa/main/newHome' })
-      await dependencies.setAccountActivationInfo?.({ id: rec.id, activationInfo: wx.activationInfo }).catch(() => {
-        console.warn('[yunpan-global]', JSON.stringify({ phase: 'save_query_cache', success: false }))
-      })
-    }
-    await dependencies.setAccountQqtToken({ id: rec.id, qqtAccessToken: token })
+    await dependencies.setAccountQqtToken({ id: rec.id, qqtAccessToken: token, qqtSessionCookie })
     await dependencies.touchAccountQqtTokenCheckedAt({ id: rec.id })
     return (await dependencies.getAccountById(rec.id)) || { ...rec, qqtAccessToken: token }
   })()

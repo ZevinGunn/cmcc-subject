@@ -1,21 +1,19 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Button, Dropdown, Pagination, Table, Tag } from 'antd'
+import { globalSignStatus, useBeijingDay } from '../lib/accountActivity'
 import { useSearchParams } from 'react-router-dom'
 import {
   AlertTriangle,
   Ban,
   CheckCircle2,
   ChevronRight,
-  Clock3,
-  Link2,
   ListChecks,
   Plus,
-  RefreshCw,
   Search,
   SearchCheck,
   ShieldCheck,
   Smartphone,
   Trash2,
-  UserRound,
   WifiOff,
   X,
   type LucideIcon,
@@ -60,6 +58,14 @@ type AccountView = {
   searchText: string
 }
 
+const PAGE_SIZE = 20
+function mobileQuery() { return window.matchMedia('(max-width: 767px)') }
+function subscribeToSize(update: () => void) {
+  const query = mobileQuery()
+  query.addEventListener('change', update)
+  return () => query.removeEventListener('change', update)
+}
+
 const FILTERS: Array<{ value: HealthFilter; label: string }> = [
   { value: 'all', label: '全部' },
   { value: 'healthy', label: '健康' },
@@ -74,7 +80,7 @@ const TASKS: Array<{
   icon: LucideIcon
 }> = [
   { type: 'ck_maintenance', label: 'CK 维护', icon: ShieldCheck },
-  { type: 'refresh_and_sign', label: '签到 + 拼图', icon: ListChecks },
+  { type: 'refresh_and_sign', label: '刷新并签到', icon: ListChecks },
   { type: 'query_info', label: '查询信息', icon: SearchCheck },
 ]
 
@@ -203,7 +209,6 @@ function buildAccountView(account: V2Account): AccountView {
   const hasCookie = firstBoolean(record, ['hasCookie']) === true
   const hasYunpanSession = firstBoolean(record, ['hasYunpanSession']) === true
   const hasCmccAppCookie = firstBoolean(record, ['hasCmccAppCookie']) === true
-  const hasWedRechargeCookie = firstBoolean(record, ['hasWedRechargeCookie']) === true
   const invalidAt = firstString(rawRecord, ['cookieInvalidAt'])
   const disabledAt = firstString(rawRecord, ['disabledAt'])
   const expiry = formatExpiry(firstString(record, ['cookieExpireAt', 'smsLoginExpireAt']))
@@ -212,8 +217,8 @@ function buildAccountView(account: V2Account): AccountView {
 
   let health: HealthState
   if (disabledAt || declaredState === 'disabled') health = 'disabled'
-  else if (invalidAt || expiry.expired) health = 'offline'
   else if (declaredState) health = declaredState
+  else if (invalidAt || expiry.expired) health = 'offline'
   else if (expiry.attention) health = 'attention'
   else if (hasCookie) health = 'healthy'
   else health = 'offline'
@@ -228,7 +233,7 @@ function buildAccountView(account: V2Account): AccountView {
           ? '已停用'
           : '未登录')
 
-  const healthReason =
+  const healthReason = redactSensitiveText(account.health?.reason || '') || (
     health === 'disabled'
       ? '账号已停用'
       : declaredHealth.status === 'invalid' || invalidAt
@@ -245,7 +250,7 @@ function buildAccountView(account: V2Account): AccountView {
               ? '云盘会话可置换全球通 Token'
               : health === 'offline'
                 ? '缺少可用 CK'
-                : '登录态可用'
+                : '登录态可用')
 
   const cookieLabel = hasCookie
     ? hasCmccAppCookie
@@ -263,18 +268,8 @@ function buildAccountView(account: V2Account): AccountView {
     (firstString(rawRecord, ['userId']) ? '已绑定用户' : '未绑定用户')
   const loginMethod = mapLoginMethod(firstString(rawRecord, ['lastLoginMethod', 'cookieSource']))
 
-  const signText = firstString(rawRecord, ['signStatus', 'qqtSignStatus'])
-  const signUpdatedAt = firstString(rawRecord, ['qqtSignUpdatedAt', 'signUpdatedAt'])
-  const xdr = asRecord(rawRecord.xdrReceive)
-  const xdrProducts = Array.isArray(xdr?.prodList) ? xdr.prodList : []
-  const wedRecharge = asRecord(rawRecord.wedRechargeInfo)
-  const wedUpdatedAt = firstString(rawRecord, ['wedRechargeUpdatedAt']) || firstString(wedRecharge ?? {}, ['updatedAt'])
-  const activityLabels: string[] = []
-  if (/已签到|成功|signed/i.test(signText)) activityLabels.push('今日已签到')
-  else if (signUpdatedAt) activityLabels.push('签到已同步')
-  else activityLabels.push('签到待查询')
-  activityLabels.push(xdrProducts.length > 0 ? '权益已领取' : '权益待确认')
-  if (hasWedRechargeCookie || wedUpdatedAt) activityLabels.push('拼图已同步')
+  const activityLabels = [globalSignStatus(account.raw).label,
+    account.raw?.xdrReceiveUpdatedAt ? '星动日同步 ' + formatDateTime(account.raw.xdrReceiveUpdatedAt) : '星动日待查询']
 
   const updatedAt = firstString(record, ['updatedAt', 'cookieUpdatedAt'])
   const searchableValues = [
@@ -355,16 +350,6 @@ function HealthBadge({ view }: { view: AccountView }) {
   )
 }
 
-function LoadingRows() {
-  return (
-    <div className="space-y-2" aria-label="正在加载账号">
-      {[0, 1, 2, 3].map((item) => (
-        <div key={item} className="h-16 animate-pulse rounded-md bg-zinc-100" />
-      ))}
-    </div>
-  )
-}
-
 export default function V2AccountsPage({
   accounts,
   loading,
@@ -379,6 +364,10 @@ export default function V2AccountsPage({
   deleting = false,
 }: V2AccountsPageProps) {
   const [searchParams] = useSearchParams()
+  const mobile = useSyncExternalStore(subscribeToSize, () => mobileQuery().matches, () => false)
+  const listRef = useRef<HTMLElement>(null)
+  const [page, setPage] = useState(1)
+  const today = useBeijingDay()
   const [keyword, setKeyword] = useState('')
   const [healthFilter, setHealthFilter] = useState<HealthFilter>(() => {
     const requested = searchParams.get('status')
@@ -389,12 +378,10 @@ export default function V2AccountsPage({
 
   useEffect(() => {
     const requested = searchParams.get('status')
-    if (requested === 'attention' || requested === 'healthy' || requested === 'offline' || requested === 'disabled') {
-      setHealthFilter(requested)
-    }
+    setHealthFilter(requested === 'attention' || requested === 'healthy' || requested === 'offline' || requested === 'disabled' ? requested : 'all')
   }, [searchParams])
 
-  const views = useMemo(() => accounts.map(buildAccountView).filter((view) => view.id), [accounts])
+  const views = useMemo(() => accounts.map(buildAccountView).filter((view) => view.id), [accounts, today])
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
   const normalizedKeyword = keyword.trim().toLowerCase()
 
@@ -406,6 +393,7 @@ export default function V2AccountsPage({
       else if (view.health === 'disabled') next.disabled += 1
       else next.offline += 1
     }
+    next.attention += next.offline
     return next
   }, [views])
 
@@ -414,17 +402,24 @@ export default function V2AccountsPage({
       views.filter((view) => {
         const matchesHealth =
           healthFilter === 'all' ||
-          view.health === healthFilter
+          view.health === healthFilter || (healthFilter === 'attention' && view.health === 'offline')
         const matchesKeyword = !normalizedKeyword || view.searchText.includes(normalizedKeyword)
         return matchesHealth && matchesKeyword
       }),
     [healthFilter, normalizedKeyword, views],
   )
 
+  useEffect(() => { setPage(1) }, [normalizedKeyword, healthFilter])
+  const current = Math.min(page, Math.max(1, Math.ceil(filteredViews.length / PAGE_SIZE)))
+  const pageRows = filteredViews.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE)
+  function goToPage(next: number) {
+    setPage(next)
+    listRef.current?.scrollIntoView({ block: 'start' })
+  }
   const visibleIds = useMemo(() => filteredViews.map((view) => view.id), [filteredViews])
   const visibleSelectedCount = visibleIds.filter((id) => selectedSet.has(id)).length
   const hiddenSelectedCount = Math.max(0, selectedIds.length - visibleSelectedCount)
-  const allVisibleSelected = visibleIds.length > 0 && visibleSelectedCount === visibleIds.length
+  const allPageSelected = pageRows.length > 0 && pageRows.every(view => selectedSet.has(view.id))
   const hasFilters = Boolean(normalizedKeyword || healthFilter !== 'all')
 
   function toggleAccount(id: string) {
@@ -432,41 +427,67 @@ export default function V2AccountsPage({
     else onSelectionChange([...selectedIds, id])
   }
 
-  function toggleVisible() {
-    if (allVisibleSelected) {
-      const visibleSet = new Set(visibleIds)
-      onSelectionChange(selectedIds.filter((id) => !visibleSet.has(id)))
-      return
-    }
-    onSelectionChange(Array.from(new Set([...selectedIds, ...visibleIds])))
+  function togglePage() {
+    const ids = new Set(pageRows.map(view => view.id))
+    onSelectionChange(allPageSelected
+      ? selectedIds.filter(id => !ids.has(id))
+      : [...new Set([...selectedIds, ...ids])])
   }
 
   function retainVisibleSelection() {
     onSelectionChange(visibleIds.filter((id) => selectedSet.has(id)))
   }
 
+  const unavailable = !accounts.length && (loading || !!error)
+  const emptyState = unavailable ? (
+    <div className={loading ? 'sr-only' : 'p-4 text-center text-sm text-zinc-500'} role="status">
+      {loading ? '正在读取账号…' : '账号数据暂不可用'}
+    </div>
+  ) : (
+    <div className="flex min-h-56 flex-col items-center justify-center px-4 py-10 text-center">
+      <Smartphone className="h-8 w-8 text-zinc-300" />
+      <div className="mt-3 text-sm font-medium text-zinc-700">
+        {accounts.length === 0 ? '暂无账号' : '没有匹配的账号'}
+      </div>
+      <div className="mt-1 text-xs text-zinc-500">
+        {accounts.length === 0 ? '添加账号后会显示在这里。' : '调整搜索或健康状态筛选。'}
+      </div>
+      {hasFilters ? (
+        <button
+          type="button"
+          onClick={() => {
+            setKeyword('')
+            setHealthFilter('all')
+          }}
+          className="mt-4 h-8 rounded-md bg-zinc-100 px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-200">
+          清除筛选
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={onAddAccount}
+          className="mt-4 inline-flex h-8 items-center gap-1.5 rounded-md bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700">
+          <Plus className="h-3.5 w-3.5" />
+          添加账号
+        </button>
+      )}
+    </div>
+  )
+
   return (
     <div className="mx-auto w-full max-w-[1500px] space-y-4">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold text-zinc-950">账号中心</h1>
+          <h2 className="text-base font-semibold text-slate-900">业务账号管理</h2>
           <div className="mt-1 text-xs text-zinc-500">
-            共 {counts.all} 个，{counts.attention + counts.offline} 个待处理
+            共 {unavailable ? '—' : counts.all} 个，{unavailable ? '—' : counts.attention} 个待处理
           </div>
         </div>
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => void onRefresh()}
-            disabled={loading}
-            className="inline-flex h-9 items-center justify-center gap-2 rounded-md border border-zinc-200 bg-white px-3 text-sm font-medium text-zinc-700 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:text-zinc-400">
-            <RefreshCw className={cn('h-4 w-4', loading && 'animate-spin')} />
-            刷新
-          </button>
-          <button
-            type="button"
             onClick={onAddAccount}
-            className="inline-flex h-9 items-center justify-center gap-2 rounded-md bg-zinc-950 px-3 text-sm font-medium text-white hover:bg-zinc-800">
+            className="inline-flex h-9 items-center justify-center gap-2 rounded-md bg-blue-600 px-3 text-sm font-medium text-white hover:bg-blue-700">
             <Plus className="h-4 w-4" />
             添加账号
           </button>
@@ -474,7 +495,7 @@ export default function V2AccountsPage({
       </div>
 
       <section className="overflow-hidden rounded-md border border-zinc-200 bg-white">
-        <div className="grid grid-cols-2 gap-px bg-zinc-200 sm:grid-cols-5">
+        <div className="grid grid-cols-5 gap-px bg-zinc-200">
           {FILTERS.map((filter) => {
             const active = healthFilter === filter.value
             const count = counts[filter.value]
@@ -495,22 +516,21 @@ export default function V2AccountsPage({
                 aria-pressed={active}
                 onClick={() => setHealthFilter(filter.value)}
                 className={cn(
-                  'flex min-h-16 items-center justify-between gap-3 bg-white px-4 text-left transition-colors',
-                  filter.value === 'disabled' && 'col-span-2 sm:col-span-1',
-                  active ? 'bg-zinc-50' : 'hover:bg-zinc-50/70',
+                  'flex min-h-16 items-center justify-center gap-1 bg-white px-0.5 text-center transition-colors sm:justify-between sm:px-4 sm:text-left',
+                  active ? 'bg-blue-50 ring-1 ring-inset ring-blue-300' : 'hover:bg-zinc-50/70',
                 )}>
                 <div>
                   <div className="text-xs font-medium text-zinc-500">{filter.label}</div>
-                  <div className="mt-1 text-lg font-semibold text-zinc-950">{count}</div>
+                  <div className="mt-1 text-lg font-semibold text-zinc-950">{unavailable ? '—' : count}</div>
                 </div>
-                <span className={cn('h-2.5 w-2.5 rounded-full', visual)} />
+                <span className={cn('hidden h-2.5 w-2.5 rounded-full sm:block', visual)} />
               </button>
             )
           })}
         </div>
       </section>
 
-      <section className="rounded-md border border-zinc-200 bg-white">
+      <section ref={listRef} aria-busy={loading} className="scroll-mt-20 rounded-md border border-zinc-200 bg-white">
         <div className="flex flex-col gap-3 border-b border-zinc-200 p-3 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:items-center">
             <label className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-md border border-zinc-200 bg-white px-3 focus-within:border-emerald-500 focus-within:ring-2 focus-within:ring-emerald-100 sm:max-w-md">
@@ -532,18 +552,18 @@ export default function V2AccountsPage({
               ) : null}
             </label>
             <div className="text-xs text-zinc-500">
-              当前 {filteredViews.length} 个，已选 {selectedIds.length} 个
+              当前 {unavailable ? '—' : filteredViews.length} 个，已选 {selectedIds.length} 个
             </div>
           </div>
 
-          <div className="flex max-w-full items-center gap-1.5 overflow-x-auto pb-0.5 lg:pb-0">
+          {!mobile && <div className="flex max-w-full flex-wrap items-center gap-1.5">
             {TASKS.map((task) => {
               const Icon = task.icon
               return (
                 <button
                   key={task.type}
                   type="button"
-                  disabled={selectedIds.length === 0}
+                  disabled={unavailable || selectedIds.length === 0}
                   onClick={() => void onStartTask(task.type, selectedIds)}
                   className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-zinc-100 px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-200 disabled:cursor-not-allowed disabled:text-zinc-400">
                   <Icon className="h-3.5 w-3.5" />
@@ -553,16 +573,16 @@ export default function V2AccountsPage({
             })}
             <button
               type="button"
-              disabled={selectedIds.length === 0 || deleting}
+              disabled={unavailable || selectedIds.length === 0 || deleting}
               onClick={() => onDeleteSelected(selectedIds)}
               className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-rose-50 px-2.5 text-xs font-medium text-rose-700 hover:bg-rose-100 disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400">
               <Trash2 className="h-3.5 w-3.5" />
               {deleting ? '删除中' : '批量删除'}
             </button>
-          </div>
+          </div>}
         </div>
 
-        {hiddenSelectedCount > 0 ? (
+        {!unavailable && hiddenSelectedCount > 0 ? (
           <div className="flex flex-col gap-2 border-b border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 sm:flex-row sm:items-center">
             <div className="flex min-w-0 flex-1 items-center gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
@@ -600,207 +620,113 @@ export default function V2AccountsPage({
           </div>
         ) : null}
 
-        {loading && views.length === 0 ? (
-          <div className="p-3 sm:p-4">
-            <LoadingRows />
+        {!mobile ? <div>
+          <Table<AccountView> locale={{ emptyText: emptyState }} size="small" rowKey="id" dataSource={filteredViews} scroll={{ x: 1080 }} pagination={{ pageSize: PAGE_SIZE, hideOnSinglePage: true, showSizeChanger: false, current, onChange: goToPage }}
+            rowSelection={{ selectedRowKeys: selectedIds, preserveSelectedRowKeys: true, onChange: keys => onSelectionChange(keys.map(String)) }}
+            onRow={view => ({ onClick: () => onOpenAccount(view.account), className: 'cursor-pointer' })}
+            columns={[
+              { title: '账号', key: 'account', width: 185, render: (_, view) => <div><strong>{view.label}</strong><div className="panel-muted">{view.phone}</div></div> },
+              { title: '健康状态', key: 'health', width: 175, render: (_, view) => <div><HealthBadge view={view} /><div className="panel-muted">{view.healthReason}</div></div> },
+              { title: '登录态', key: 'login', width: 185, render: (_, view) => <div>{view.cookieLabel}<div className="panel-muted">{view.loginMethod} · {view.expiryLabel}</div></div> },
+              { title: '归属', key: 'owner', width: 130, render: (_, view) => <div>{view.ownerLabel}<div className="panel-muted">{view.linkCount ? `${view.linkCount} 个专属链接` : '未关联链接'}</div></div> },
+              { title: '活动结果', key: 'today', render: (_, view) => <div className="flex flex-wrap gap-1">{view.activityLabels.map(label => <Tag key={label}>{label}</Tag>)}</div> },
+              { title: '更新', dataIndex: 'updatedLabel', width: 120 },
+              { title: '操作', key: 'action', fixed: 'right', width: 60, render: (_, view) => <Button type="text" icon={<ChevronRight size={16} />} aria-label={`打开 ${view.label}`} onClick={event => { event.stopPropagation(); onOpenAccount(view.account) }} /> },
+            ]} />
+        </div> : <div className="divide-y divide-zinc-100">
+          <div className="flex items-center justify-between gap-3 bg-zinc-50 px-3 py-2 text-xs text-zinc-600">
+            <label className="inline-flex items-center gap-2 font-medium">
+              <input
+                type="checkbox"
+                checked={allPageSelected}
+                disabled={!pageRows.length}
+                onChange={togglePage}
+                className="h-4 w-4 rounded border-zinc-300 text-emerald-700 focus:ring-emerald-500"
+              />
+              {allPageSelected ? '取消本页' : '选择本页'} {unavailable ? '—' : pageRows.length}
+            </label>
+            {filteredViews.length > PAGE_SIZE && <button type="button" className="min-h-9 font-medium text-blue-700"
+              onClick={() => onSelectionChange([...new Set([...selectedIds, ...visibleIds])])}>
+              选择全部 {filteredViews.length} 个
+            </button>}
           </div>
-        ) : filteredViews.length === 0 ? (
-          <div className="flex min-h-56 flex-col items-center justify-center px-4 py-10 text-center">
-            <Smartphone className="h-8 w-8 text-zinc-300" />
-            <div className="mt-3 text-sm font-medium text-zinc-700">
-              {accounts.length === 0 ? '暂无账号' : '没有匹配的账号'}
-            </div>
-            <div className="mt-1 text-xs text-zinc-500">
-              {accounts.length === 0 ? '添加账号后会显示在这里。' : '调整搜索或健康状态筛选。'}
-            </div>
-            {hasFilters ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setKeyword('')
-                  setHealthFilter('all')
-                }}
-                className="mt-4 h-8 rounded-md bg-zinc-100 px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-200">
-                清除筛选
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={onAddAccount}
-                className="mt-4 inline-flex h-8 items-center gap-1.5 rounded-md bg-zinc-950 px-3 text-xs font-medium text-white hover:bg-zinc-800">
-                <Plus className="h-3.5 w-3.5" />
-                添加账号
-              </button>
-            )}
-          </div>
-        ) : (
-          <>
-            <div className="hidden overflow-x-auto md:block">
-              <table className="w-full min-w-[1080px] table-fixed text-left text-xs">
-                <thead className="border-b border-zinc-200 bg-zinc-50 text-zinc-500">
-                  <tr>
-                    <th className="w-10 px-3 py-2.5">
-                      <input
-                        type="checkbox"
-                        checked={allVisibleSelected}
-                        onChange={toggleVisible}
-                        aria-label={allVisibleSelected ? '取消选择当前结果' : '选择当前结果'}
-                        className="h-4 w-4 rounded border-zinc-300 text-emerald-700 focus:ring-emerald-500"
-                      />
-                    </th>
-                    <th className="w-[19%] px-3 py-2.5 font-medium">账号</th>
-                    <th className="w-[16%] px-3 py-2.5 font-medium">健康状态</th>
-                    <th className="w-[18%] px-3 py-2.5 font-medium">登录态</th>
-                    <th className="w-[14%] px-3 py-2.5 font-medium">归属</th>
-                    <th className="w-[21%] px-3 py-2.5 font-medium">今日状态</th>
-                    <th className="w-[12%] px-3 py-2.5 font-medium">更新</th>
-                    <th className="w-14 px-3 py-2.5 text-right font-medium">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-zinc-100">
-                  {filteredViews.map((view) => (
-                    <tr
-                      key={view.id}
-                      onClick={() => onOpenAccount(view.account)}
-                      className={cn(
-                        'cursor-pointer bg-white transition-colors hover:bg-zinc-50',
-                        selectedSet.has(view.id) && 'bg-emerald-50/40 hover:bg-emerald-50/70',
-                      )}>
-                      <td className="px-3 py-3 align-top">
-                        <input
-                          type="checkbox"
-                          checked={selectedSet.has(view.id)}
-                          onClick={(event) => event.stopPropagation()}
-                          onChange={() => toggleAccount(view.id)}
-                          aria-label={`选择 ${view.label}`}
-                          className="h-4 w-4 rounded border-zinc-300 text-emerald-700 focus:ring-emerald-500"
-                        />
-                      </td>
-                      <td className="px-3 py-3 align-top">
-                        <div className="truncate text-sm font-semibold text-zinc-900">{view.label}</div>
-                        <div className="mt-1 text-zinc-500">{view.phone}</div>
-                      </td>
-                      <td className="px-3 py-3 align-top">
-                        <HealthBadge view={view} />
-                        <div className="mt-1.5 line-clamp-2 text-[11px] leading-4 text-zinc-500">
-                          {view.healthReason}
-                        </div>
-                      </td>
-                      <td className="px-3 py-3 align-top">
-                        <div className="font-medium text-zinc-800">{view.cookieLabel}</div>
-                        <div className="mt-1 text-zinc-500">
-                          {view.loginMethod} · {view.expiryLabel}
-                        </div>
-                      </td>
-                      <td className="px-3 py-3 align-top">
-                        <div className="flex items-center gap-1.5 text-zinc-700">
-                          <UserRound className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-                          <span className="truncate">{view.ownerLabel}</span>
-                        </div>
-                        <div className="mt-1.5 flex items-center gap-1.5 text-zinc-500">
-                          <Link2 className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-                          {view.linkCount ? `${view.linkCount} 个专属链接` : '未关联链接'}
-                        </div>
-                      </td>
-                      <td className="px-3 py-3 align-top">
-                        <div className="flex flex-wrap gap-1">
-                          {view.activityLabels.map((label) => (
-                            <span key={label} className="rounded bg-zinc-100 px-1.5 py-1 text-[11px] text-zinc-600">
-                              {label}
-                            </span>
-                          ))}
-                        </div>
-                      </td>
-                      <td className="px-3 py-3 align-top text-zinc-500">
-                        <span className="inline-flex items-center gap-1">
-                          <Clock3 className="h-3.5 w-3.5" />
-                          {view.updatedLabel}
-                        </span>
-                      </td>
-                      <td className="px-3 py-3 text-right align-top">
-                        <button
-                          type="button"
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            onOpenAccount(view.account)
-                          }}
-                          aria-label={`打开 ${view.label}`}
-                          className="inline-grid h-8 w-8 place-items-center rounded-md text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900">
-                          <ChevronRight className="h-4 w-4" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="divide-y divide-zinc-100 md:hidden">
-              <div className="flex items-center justify-between gap-3 bg-zinc-50 px-3 py-2 text-xs text-zinc-600">
-                <label className="inline-flex items-center gap-2 font-medium">
+          {!pageRows.length && emptyState}
+          {pageRows.map((view) => {
+            const visual = healthVisual(view.health)
+            return (
+              <div
+                key={view.id}
+                className={cn('relative px-3 py-3', selectedSet.has(view.id) && 'bg-emerald-50/50')}>
+                <div className="flex items-start gap-3">
                   <input
                     type="checkbox"
-                    checked={allVisibleSelected}
-                    onChange={toggleVisible}
-                    className="h-4 w-4 rounded border-zinc-300 text-emerald-700 focus:ring-emerald-500"
+                    checked={selectedSet.has(view.id)}
+                    onChange={() => toggleAccount(view.id)}
+                    aria-label={`选择 ${view.label}`}
+                    className="mt-1 h-4 w-4 shrink-0 rounded border-zinc-300 text-emerald-700 focus:ring-emerald-500"
                   />
-                  {allVisibleSelected ? '取消当前结果' : '选择当前结果'}
-                </label>
-                <span>{filteredViews.length} 个</span>
-              </div>
-              {filteredViews.map((view) => {
-                const visual = healthVisual(view.health)
-                return (
-                  <div
-                    key={view.id}
-                    className={cn('relative px-3 py-3', selectedSet.has(view.id) && 'bg-emerald-50/50')}>
-                    <div className="flex items-start gap-3">
-                      <input
-                        type="checkbox"
-                        checked={selectedSet.has(view.id)}
-                        onChange={() => toggleAccount(view.id)}
-                        aria-label={`选择 ${view.label}`}
-                        className="mt-1 h-4 w-4 shrink-0 rounded border-zinc-300 text-emerald-700 focus:ring-emerald-500"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => onOpenAccount(view.account)}
-                        className="min-w-0 flex-1 text-left">
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0">
-                            <div className="truncate text-sm font-semibold text-zinc-900">{view.label}</div>
-                            <div className="mt-1 text-xs text-zinc-500">{view.phone}</div>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-2">
-                            <span className={cn('h-2.5 w-2.5 rounded-full', visual.dot)} />
-                            <ChevronRight className="h-4 w-4 text-zinc-400" />
-                          </div>
-                        </div>
-                        <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
-                          <div className="rounded-md bg-zinc-50 px-2 py-1.5">
-                            <div className="text-[10px] text-zinc-400">健康状态</div>
-                            <div className="mt-0.5 truncate font-medium text-zinc-700">{view.healthLabel}</div>
-                          </div>
-                          <div className="rounded-md bg-zinc-50 px-2 py-1.5">
-                            <div className="text-[10px] text-zinc-400">登录态</div>
-                            <div className="mt-0.5 truncate font-medium text-zinc-700">{view.cookieLabel}</div>
-                          </div>
-                        </div>
-                        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-zinc-500">
-                          <span>{view.loginMethod}</span>
-                          <span>{view.expiryLabel}</span>
-                          <span>{view.linkCount ? `${view.linkCount} 个链接` : '未关联链接'}</span>
-                          <span>更新 {view.updatedLabel}</span>
-                        </div>
-                      </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenAccount(view.account)}
+                    className="min-w-0 flex-1 text-left">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-semibold text-zinc-900">{view.label}</div>
+                        <div className="mt-1 text-xs text-zinc-500">{view.phone}</div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <span className={cn('hidden h-2.5 w-2.5 rounded-full sm:block', visual.dot)} />
+                        <ChevronRight className="h-4 w-4 text-zinc-400" />
+                      </div>
                     </div>
-                  </div>
-                )
-              })}
-            </div>
-          </>
-        )}
+                    <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
+                      <div className="rounded-md bg-zinc-50 px-2 py-1.5">
+                        <div className="text-[10px] text-zinc-400">健康状态</div>
+                        <div className="mt-0.5 truncate font-medium text-zinc-700">{view.healthLabel}</div>
+                      </div>
+                      <div className="rounded-md bg-zinc-50 px-2 py-1.5">
+                        <div className="text-[10px] text-zinc-400">登录态</div>
+                        <div className="mt-0.5 truncate font-medium text-zinc-700">{view.cookieLabel}</div>
+                      </div>
+                    </div>
+                    <div className="mt-2 flex flex-wrap gap-x-3 text-xs text-zinc-700">
+                      {view.activityLabels.map(label => <span key={label}>{label}</span>)}
+                    </div>
+                    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-zinc-500">
+                      <span>{view.loginMethod}</span>
+                      <span>{view.expiryLabel}</span>
+                      <span>{view.linkCount ? `${view.linkCount} 个链接` : '未关联链接'}</span>
+                      <span>更新 {view.updatedLabel}</span>
+                    </div>
+                  </button>
+                </div>
+              </div>
+            )
+          })}
+          {filteredViews.length > PAGE_SIZE && <div className="flex justify-center p-3">
+            <Pagination current={current} onChange={goToPage} simple={{ readOnly: true }}
+              showSizeChanger={false} pageSize={PAGE_SIZE} total={filteredViews.length} />
+          </div>}
+        </div>}
       </section>
+      {mobile && !unavailable && selectedIds.length > 0 && <aside aria-label="已选业务账号操作"
+        className="sticky bottom-0 z-20 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-white p-2 shadow-md"
+        style={{ paddingBottom: 'max(8px,env(safe-area-inset-bottom))' }}>
+        {hiddenSelectedCount > 0 && <p className="w-full text-xs text-amber-800">包含 {hiddenSelectedCount} 个筛选外账号</p>}
+        <Button type="text" aria-label="清空选择" onClick={() => onSelectionChange([])}>
+          已选 {selectedIds.length}<X size={14}/>
+        </Button>
+        <Button type="primary" onClick={() => void onStartTask('query_info', selectedIds)}>查询信息</Button>
+        <Dropdown trigger={['click']} placement="topRight" menu={{items: [
+          ...TASKS.filter(task => task.type !== 'query_info').map(task => ({
+            key: task.type, label: task.label, onClick: () => void onStartTask(task.type, selectedIds),
+          })),
+          { type: 'divider' },
+          { key: 'remove', label: '批量删除', danger: true, disabled: deleting, onClick: () => onDeleteSelected(selectedIds) },
+        ]}}>
+          <Button>更多</Button>
+        </Dropdown>
+      </aside>}
     </div>
   )
 }

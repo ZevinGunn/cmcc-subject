@@ -57,12 +57,22 @@ export type QqtPremiumBroadbandResult = {
   response: JsonValue
 }
 
+export type QqtPremiumBroadbandSms = {
+  required: boolean
+  sent: boolean
+  cooldownSeconds: number
+  indexResponse?: JsonValue
+  sendResponse?: JsonValue
+  checkResponse?: JsonValue
+  message?: string
+}
+
 export type QqtPremiumBroadbandSessionView = {
   id: string
   accountId: string
   maskedPhone: string
   maskedOwnerName?: string
-  stage: 'ready' | 'checked' | 'finished'
+  stage: 'ready' | 'checked' | 'sms_required' | 'finished'
   productName: string
   contractMonths: 24
   gears: QqtPremiumBroadbandGear[]
@@ -70,6 +80,7 @@ export type QqtPremiumBroadbandSessionView = {
   initializationMessage?: string
   initializationResponse?: JsonValue
   precheck?: QqtPremiumBroadbandCheck
+  sms?: QqtPremiumBroadbandSms
   lastResult?: QqtPremiumBroadbandResult
   createdAt: string
   updatedAt: string
@@ -90,6 +101,8 @@ type Session = {
   initializationMessage?: string
   initializationResponse?: JsonValue
   precheck?: QqtPremiumBroadbandCheck
+  sms?: QqtPremiumBroadbandSms
+  smsSentAt?: number
   lastResult?: QqtPremiumBroadbandResult
   orderInFlight: boolean
   createdAt: number
@@ -144,6 +157,7 @@ export function sanitizeQqtBroadbandResponse(value: unknown, depth = 0): JsonVal
   if (typeof value === 'number') return Number.isFinite(value) ? value : String(value)
   if (typeof value === 'string') {
     return value
+      .replace(/([?&]XEbtxIBt=)[^&\s"'<>]*/gi, '$1[REDACTED]')
       .replace(/1\d{10}/g, (phone) => maskPhone(phone))
       .replace(/\b\d{17}[\dXx]\b/g, '[证件号码已脱敏]')
       .slice(0, 5_000)
@@ -153,7 +167,7 @@ export function sanitizeQqtBroadbandResponse(value: unknown, depth = 0): JsonVal
   if (!source) return String(value).slice(0, 500)
   const output: JsonObject = {}
   for (const [key, item] of Object.entries(source).slice(0, 200)) {
-    if (/^name$/i.test(key) || /(cookie|authorization|token|ticket|secret|password|sms|phone|mobile|address|identity|cert|idcard|fingerprint|dfp|wasm|trace|owner.?name|user.?name|cust.?name)/i.test(key)) continue
+    if (/^name$/i.test(key) || /(cookie|authorization|token|ticket|secret|password|sms|phone|mobile|address|identity|cert|idcard|fingerprint|dfp|wasm|trace|owner.?name|user.?name|cust.?name|xebtxibt)/i.test(key)) continue
     output[key.slice(0, 128)] = sanitizeQqtBroadbandResponse(item, depth + 1)
   }
   return output
@@ -206,27 +220,49 @@ function rawRecord(result: PortalResult): Record<string, unknown> {
   return record(result.raw) || record(result.data) || {}
 }
 
+function businessRecords(result: PortalResult): Record<string, unknown>[] {
+  const records: Record<string, unknown>[] = []
+  let current: Record<string, unknown> | null = rawRecord(result)
+  for (let depth = 0; depth < 6 && current; depth += 1) {
+    records.push(current)
+    current = record(current.data)
+  }
+  return records
+}
+
 function resultCode(result: PortalResult): string {
-  const raw = rawRecord(result)
-  return text(raw.code ?? record(raw.data)?.code ?? (result.ok ? 'HTTP_2XX' : `HTTP_${result.status}`), 80)
+  const codes = businessRecords(result).map((item) => item.resultCode ?? item.code).filter((value) => value !== undefined && value !== null && String(value) !== '')
+  return text(codes.at(-1) ?? (result.ok ? 'HTTP_2XX' : `HTTP_${result.status}`), 80)
 }
 
 function resultMessage(result: PortalResult): string {
-  const raw = rawRecord(result)
-  const data = record(raw.data)
-  return text(raw.message ?? data?.message ?? result.message, 500)
+  let message = result.message
+  for (const item of businessRecords(result)) message = text(item.resultDesc ?? item.message ?? item.msg ?? message, 500)
+  return text(message, 500)
+}
+
+function orderOutcome(result: PortalResult) {
+  const code = resultCode(result)
+  const rejected = businessRecords(result).some((item) => item.success === false || String(item.resultMsg).toLowerCase() === 'false'
+    || [item.resultCode, item.code].some((value) => value !== undefined && value !== null && String(value) !== '' && !['success', 'bizSuccess', '00', '00000', '0'].includes(String(value))))
+  return {
+    success: result.ok && !rejected && ['success', 'bizSuccess', '00', '00000', '0'].includes(code),
+    uncertain: !result.ok || code === 'HTTP_2XX',
+    code,
+    message: resultMessage(result),
+  }
 }
 
 export function interpretQqtBroadbandCheck(result: PortalResult): QqtPremiumBroadbandCheck {
   const raw = rawRecord(result)
-  const data = record(raw.data) || record(result.data) || {}
+  const data = businessRecords(result).at(-1) || {}
   const code = resultCode(result)
   const upstreamMessage = text(data.message ?? raw.message, 500)
   const needsRealName = text(data.isRealName).toUpperCase() !== 'Y'
   const blocked = text(data.isBlack).toUpperCase() === 'Y'
   const ruleRejected = Boolean(upstreamMessage && upstreamMessage.toUpperCase() !== 'Y')
   return {
-    eligible: result.ok && code === 'success' && !needsRealName && !blocked && !ruleRejected,
+    eligible: orderOutcome(result).success && !needsRealName && !blocked && !ruleRejected,
     needsRealName,
     blocked,
     code,
@@ -242,6 +278,11 @@ function now(): number {
 function touch(session: Session): void {
   session.updatedAt = now()
   session.expiresAt = session.updatedAt + SESSION_TTL_MS
+}
+
+function smsCooldownSeconds(session: Session): number {
+  if (!session.smsSentAt) return 0
+  return Math.max(0, Math.ceil((session.smsSentAt + 60_000 - now()) / 1000))
 }
 
 function cleanup(): void {
@@ -264,6 +305,13 @@ function requireActive(session: Session): void {
   }
 }
 
+function requireEditable(session: Session): void {
+  requireActive(session)
+  if (!['ready', 'checked'].includes(session.stage)) {
+    throw new QqtPremiumBroadbandError('当前订购已进入短信确认阶段，请先完成短信确认或重新开始', 'QQT_BROADBAND_SMS_PENDING', 409)
+  }
+}
+
 function view(session: Session): QqtPremiumBroadbandSessionView {
   return {
     id: session.id,
@@ -278,6 +326,7 @@ function view(session: Session): QqtPremiumBroadbandSessionView {
     initializationMessage: session.initializationMessage,
     initializationResponse: session.initializationResponse,
     precheck: session.precheck,
+    sms: session.sms ? { ...session.sms, cooldownSeconds: smsCooldownSeconds(session) } : undefined,
     lastResult: session.lastResult,
     createdAt: new Date(session.createdAt).toISOString(),
     updatedAt: new Date(session.updatedAt).toISOString(),
@@ -296,7 +345,7 @@ function portalResult(step: RemotePortalStep): PortalResult {
 
 function convertBmccError(error: unknown): never {
   if (error instanceof BmccActivityOrderError) {
-    throw new QqtPremiumBroadbandError(error.message, error.code, error.status)
+    throw new QqtPremiumBroadbandError(error.message, error.code, error.status, sanitizeQqtBroadbandResponse(error.response))
   }
   throw error
 }
@@ -379,7 +428,7 @@ export function deleteQqtPremiumBroadbandSession(id: string): boolean {
 
 export async function checkQqtPremiumBroadband(id: string): Promise<QqtPremiumBroadbandSessionView> {
   const session = getSession(id)
-  requireActive(session)
+  requireEditable(session)
   session.itemCode = PREMIUM_BROADBAND_ITEM_CODE
   session.precheck = await checkMobile(session)
   session.stage = 'checked'
@@ -421,7 +470,7 @@ function validateSubmission(input: Record<string, unknown>): {
 
 export async function submitQqtPremiumBroadband(id: string, input: Record<string, unknown>): Promise<QqtPremiumBroadbandSessionView> {
   const session = getSession(id)
-  requireActive(session)
+  requireEditable(session)
   if (session.orderInFlight) throw new QqtPremiumBroadbandError('订单正在提交，请勿重复操作', 'QQT_BROADBAND_ORDER_IN_FLIGHT', 409)
   if (input.acceptedProtocol !== true || text(input.confirmationText, 20) !== '确认订购') {
     throw new QqtPremiumBroadbandError('请阅读协议并输入“确认订购”', 'QQT_BROADBAND_CONFIRMATION_REQUIRED', 400)
@@ -438,6 +487,8 @@ export async function submitQqtPremiumBroadband(id: string, input: Record<string
         precheck: RemotePortalStep
         realName?: RemotePortalStep
         commit: RemotePortalStep
+        smsRequired?: boolean
+        sms?: unknown
         resultQuery?: RemotePortalStep
       }
     }>(session.remoteSessionId, 'submit', {
@@ -453,23 +504,27 @@ export async function submitQqtPremiumBroadband(id: string, input: Record<string
     const precheck = interpretQqtBroadbandCheck(portalResult(submission.precheck))
     session.precheck = precheck
     const commit = portalResult(submission.commit)
-    const code = resultCode(commit)
-    const success = commit.ok && code === 'success'
-    const upstreamMessage = resultMessage(commit)
-    session.lastResult = {
-      attempted: true,
-      success,
-      uncertain: !commit.ok || !code || code === 'HTTP_2XX',
-      code,
-      message: upstreamMessage || `上游提交接口返回业务码 ${code}`,
-      completedAt: new Date().toISOString(),
-      response: sanitizeQqtBroadbandResponse({
-        stage: 'commitQQTZX',
-        precheck: submission.precheck.response,
-        ...(submission.realName ? { realName: submission.realName.response } : {}),
-        commit: submission.commit.response,
-        ...(submission.resultQuery ? { resultQuery: submission.resultQuery.response } : {}),
-      }),
+    const response = sanitizeQqtBroadbandResponse({
+      stage: 'commitQQTZX',
+      precheck: submission.precheck.response,
+      ...(submission.realName ? { realName: submission.realName.response } : {}),
+      commit: submission.commit.response,
+      ...(submission.sms ? { sms: submission.sms } : {}),
+      ...(submission.resultQuery ? { resultQuery: submission.resultQuery.response } : {}),
+    })
+    if (submission.smsRequired) {
+      session.stage = 'sms_required'
+      session.sms = { required: true, sent: false, cooldownSeconds: 0, indexResponse: sanitizeQqtBroadbandResponse(submission.sms) }
+      session.lastResult = undefined
+    } else {
+      const outcome = orderOutcome(submission.resultQuery ? portalResult(submission.resultQuery) : commit)
+      session.lastResult = {
+        attempted: true,
+        ...outcome,
+        completedAt: new Date().toISOString(),
+        response,
+      }
+      session.stage = 'finished'
     }
   } catch (error) {
     session.lastResult = {
@@ -479,17 +534,83 @@ export async function submitQqtPremiumBroadband(id: string, input: Record<string
       code: error instanceof BmccActivityOrderError || error instanceof QqtPremiumBroadbandError ? error.code : 'REQUEST_FAILED',
       message: error instanceof Error ? error.message : '提交接口请求失败',
       completedAt: new Date().toISOString(),
-      response: sanitizeQqtBroadbandResponse({
+      response: sanitizeQqtBroadbandResponse((error instanceof BmccActivityOrderError || error instanceof QqtPremiumBroadbandError) && error.response !== undefined ? error.response : {
         code: error instanceof BmccActivityOrderError || error instanceof QqtPremiumBroadbandError ? error.code : 'REQUEST_FAILED',
         message: error instanceof Error ? error.message : '提交接口请求失败',
       }),
     }
   } finally {
     session.orderInFlight = false
-    session.stage = 'finished'
+    if (session.stage !== 'sms_required') session.stage = 'finished'
     touch(session)
   }
   return view(session)
+}
+
+function requireSmsSession(session: Session): void {
+  if (session.stage !== 'sms_required' || !session.sms?.required) {
+    throw new QqtPremiumBroadbandError('当前订购不需要短信确认或短信会话已过期，请重新开始', 'QQT_BROADBAND_SMS_NOT_REQUIRED', 409)
+  }
+}
+
+export async function sendQqtPremiumBroadbandSms(id: string): Promise<QqtPremiumBroadbandSessionView> {
+  const session = getSession(id)
+  requireSmsSession(session)
+  const remaining = smsCooldownSeconds(session)
+  if (remaining > 0) throw new QqtPremiumBroadbandError(`请 ${remaining} 秒后再发送短信验证码`, 'QQT_BROADBAND_SMS_COOLDOWN', 429)
+  try {
+    const data = await requestBmccPremiumBroadband<{ sms: RemotePortalStep }>(session.remoteSessionId, 'sms/send')
+    const response = portalResult(data.sms)
+    session.sms = {
+      ...session.sms,
+      required: true,
+      sent: orderOutcome(response).success,
+      cooldownSeconds: 60,
+      sendResponse: sanitizeQqtBroadbandResponse(data.sms.response),
+      message: resultMessage(response),
+    }
+    if (session.sms.sent) session.smsSentAt = now()
+    touch(session)
+    return view(session)
+  } catch (error) {
+    return convertBmccError(error)
+  }
+}
+
+export async function verifyQqtPremiumBroadbandSms(id: string, smsCode: string): Promise<QqtPremiumBroadbandSessionView> {
+  const session = getSession(id)
+  requireSmsSession(session)
+  if (!session.sms?.sent) throw new QqtPremiumBroadbandError('请先发送短信验证码', 'QQT_BROADBAND_SMS_NOT_SENT', 409)
+  const code = text(smsCode, 12)
+  if (!/^\d{4,8}$/.test(code)) throw new QqtPremiumBroadbandError('请输入短信验证码', 'QQT_BROADBAND_SMS_CODE_INVALID', 400)
+  try {
+    const data = await requestBmccPremiumBroadband<{ sms: { check: RemotePortalStep; success: boolean; resultQuery?: RemotePortalStep } }>(session.remoteSessionId, 'sms/check', { yzm: code })
+    const check = portalResult(data.sms.check)
+    const outcome = orderOutcome(data.sms.resultQuery ? portalResult(data.sms.resultQuery) : check)
+    session.sms = {
+      ...session.sms,
+      required: true,
+      sent: true,
+      cooldownSeconds: 0,
+      checkResponse: sanitizeQqtBroadbandResponse(data.sms.check.response),
+    }
+    session.lastResult = {
+      attempted: true,
+      ...outcome,
+      completedAt: new Date().toISOString(),
+      response: sanitizeQqtBroadbandResponse({
+        stage: 'smsVerification',
+        check: data.sms.check.response,
+        ...(data.sms.resultQuery ? { resultQuery: data.sms.resultQuery.response } : {}),
+      }),
+    }
+    session.stage = 'finished'
+    session.smsSentAt = undefined
+    touch(session)
+    return view(session)
+  } catch (error) {
+    return convertBmccError(error)
+  }
 }
 
 export const __test__ = {
@@ -498,4 +619,6 @@ export const __test__ = {
   interpretQqtBroadbandCheck,
   sanitizeQqtBroadbandResponse,
   validateSubmission,
+  smsCooldownSeconds,
+  orderOutcome,
 }

@@ -3,8 +3,9 @@ import crypto from 'node:crypto'
 import { findCurrentUser } from '../services/userAuthStore.js'
 import { findCurrentAdmin } from '../services/adminAuthStore.js'
 import { isAdminRequest } from '../services/serviceLoginGuard.js'
-import { StarbucksError } from '../services/starbucksProtocol.js'
+import { StarbucksError } from '../services/starbucksError.js'
 import { starbucksService, type StarbucksService } from '../services/starbucks.js'
+import { isStarbucksSmsCode } from '../../shared/starbucks.js'
 
 async function identity(req: Request) {
   const user = await findCurrentUser(req)
@@ -28,24 +29,38 @@ export function createStarbucksRouter(service: StarbucksService = starbucksServi
     }
     void resolveIdentity(req).then(owner => { res.locals.owner = owner; next() }).catch(next)
   })
-  const phoneOf = (value: unknown) => {
-    if (typeof value !== 'string' || !/^1\d{10}$/.test(value)) throw new StarbucksError('请输入正确的 11 位手机号')
-    return value
+  for (const action of ['send', 'login'] as const) {
+    router.post(`/${action}`, (req, res, next) => {
+      const { phone, code } = req.body || {}
+      if (typeof phone !== 'string' || !/^1\d{10}$/.test(phone) || (action === 'login' && !isStarbucksSmsCode(code))) {
+        next(new StarbucksError('请输入有效手机号及验证码', 400, 'INVALID_INPUT')); return
+      }
+      const owner = res.locals.owner
+      const task = action === 'send' ? service.sms(owner.key, phone) : service.login(owner.key, phone, code)
+      void task.then(data => res.json({ ok: true, data: { ...data, identity: owner.name } })).catch(next)
+    })
   }
-  for (const action of ['state', 'sms', 'login', 'refresh', 'codes', 'remove'] as const) {
+  router.post('/auth/qr/:action', (req, res, next) => {
+    void (async () => {
+      const owner = res.locals.owner.key, action = req.params.action
+      if (action === 'start') return service.qrStart(owner)
+      const id = req.body?.id
+      if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw new StarbucksError('无效的扫码会话')
+      if (action === 'status') return service.qrStatus(owner, id)
+      if (action === 'finish') return { ...await service.qrFinish(owner, id), identity: res.locals.owner.name }
+      if (action === 'cancel') return service.qrCancel(owner, id)
+      throw new StarbucksError('不支持此扫码操作', 404)
+    })().then(data => res.json({ ok: true, data })).catch(next)
+  })
+  for (const action of ['state', 'refresh', 'codes', 'remove'] as const) {
     const method = action === 'state' ? 'get' : action === 'remove' ? 'delete' : 'post'
-    const route = action === 'state' ? '/state' : ['sms', 'login'].includes(action) ? `/auth/${action}` : `/accounts/:id/${action}`
+    const route = action === 'state' ? '/state' : `/accounts/:id/${action}`
     router[method](route, (req, res, next) => {
       const work = async () => {
         const owner = res.locals.owner, id = String(req.params.id || '')
         let result
         if (action === 'state') result = service.state(owner.key)
-        else if (action === 'sms') result = await service.sms(owner.key, phoneOf(req.body?.phone))
-        else if (action === 'login') {
-          const pin = req.body?.pin
-          if (typeof pin !== 'string' || !/^\d{4}$/.test(pin)) throw new StarbucksError('请输入短信中的 4 位验证码')
-          result = await service.login(owner.key, phoneOf(req.body?.phone), pin)
-        } else if (action === 'refresh') result = await service.refresh(owner.key, id)
+        else if (action === 'refresh') result = await service.refresh(owner.key, id)
         else if (action === 'remove') result = await service.remove(owner.key, id)
         else {
           const ids = req.body?.ids

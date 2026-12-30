@@ -29,9 +29,10 @@ assert.deepEqual(
   { operations: ['wed'], dryRun: true, includeAllSignTasks: true, timeoutSeconds: 900, allowSideEffects: false },
 )
 assert.deepEqual(cmccAutoTest.operationArgs('sign', { dryRun: true, includeAllSignTasks: true }), [
-  '--dry-run', '--tasks', '--games', '--wed', '--seed', '--gold',
+  '--dry-run', '--tasks', '--games', '--seed', '--gold',
 ])
 assert.deepEqual(cmccAutoTest.operationArgs('wed', { dryRun: false }), [])
+assert.deepEqual(cmccAutoTest.operationArgs('fee', { dryRun: true }), [])
 assert.match(
   cmccAutoTest.redactOutput('phone=13800138000 app_token=super-secret token=jwt-secret'),
   /手机号\[已隐藏\].*app_token=\[已隐藏\].*token=\[已隐藏\]/,
@@ -57,6 +58,10 @@ const python = path.join(referenceRoot, '.venv310/bin/python')
 assert.ok(existsSync(referenceRoot), '参考脚本目录不存在')
 assert.ok(existsSync(python), '参考项目 Python 运行时不存在')
 assert.equal(cmccAutoTest.getReferenceRoot(), referenceRoot)
+assert.equal(cmccAutoTest.extractCookieValue('foo=bar; app_token=token-value; x=y', ['app_token']), 'token-value')
+assert.equal(cmccAutoTest.extractCookieValue('{"app_token":"json-token"}', ['app_token']), 'json-token')
+assert.equal(cmccAutoTest.extractCookieValue('jsessionid-cmcc=fee-session', ['jsessionid-cmcc']), 'fee-session')
+assert.equal(cmccAutoTest.extractCookieValue('plain-token', ['app_token']), 'plain-token')
 for (const capability of capabilities) {
   const scriptPath = path.join(referenceRoot, capability.script)
   assert.ok(existsSync(scriptPath), '能力清单脚本不存在: ' + capability.script)
@@ -80,7 +85,7 @@ process.env.CMCC_AUTO_CHECKIN_PYTHON = process.execPath
 try {
   const result = await executeCmccAutoCheckin({
     account: {
-      id: 'test-account', phone: '13800138000', cmccAppCookie: 'app-secret',
+      id: 'test-account', phone: '13800138000', cmccAppCookie: 'app_token=app-secret', cookie: 'jsessionid-cmcc=fee-secret',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     },
     params: { operations: ['sign'], dryRun: true },

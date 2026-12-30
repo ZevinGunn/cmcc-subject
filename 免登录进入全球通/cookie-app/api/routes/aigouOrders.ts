@@ -1,5 +1,8 @@
+import type { TracedApiResponse as ApiResp } from '../../shared/apiResponse.js'
 import crypto from 'node:crypto'
 import { Router, type Request, type Response } from 'express'
+import { fail } from './routeError.js'
+import { findLinkedAccount, orderAccess } from './accountAccess.js'
 import { getAccountById, setAccountAigouSession, setAccountCocPackageSession, toAccountSummary } from '../services/accountsStore.js'
 import { prepareAccountAigouSession } from '../services/accountAigouSession.js'
 import { prepareAccountCocPackageSession } from '../services/accountCocPackageSession.js'
@@ -18,18 +21,8 @@ import {
   type AigouCartCatalogItem,
   type AigouCartSelection,
 } from '../services/aigouShoppingCart.js'
-import { isAdminRequest } from '../services/serviceLoginGuard.js'
-import { findCurrentUser, listUserAccountSummaries } from '../services/userAuthStore.js'
 
 const router = Router()
-
-type ApiResp<T> =
-  | { ok: true; data: T; requestId: string }
-  | { ok: false; message: string; errorCode: string; requestId: string }
-
-function fail(res: Response, status: number, message: string, requestId: string, errorCode: string): void {
-  res.status(status).json({ ok: false, message, errorCode, requestId })
-}
 
 function handleError(res: Response, error: unknown, requestId: string): void {
   if (error instanceof AigouOrderError) {
@@ -41,14 +34,10 @@ function handleError(res: Response, error: unknown, requestId: string): void {
 
 async function resolveAccount(req: Request, accountId: string) {
   if (!accountId) throw new AigouOrderError('请选择办理账号', 'ACCOUNT_REQUIRED', 400)
-  if (!isAdminRequest(req)) {
-    const user = await findCurrentUser(req)
-    if (!user) throw new AigouOrderError('请先登录账号中心', 'UNAUTHENTICATED', 401)
-    if (!user.permissions.businessOrder) throw new AigouOrderError('当前用户未开启业务订购权限', 'BUSINESS_ORDER_FORBIDDEN', 403)
-    const accounts = await listUserAccountSummaries(user.id)
-    if (!accounts.some((account) => account.id === accountId)) {
-      throw new AigouOrderError('只能为当前用户关联账号办理业务', 'ACCOUNT_FORBIDDEN', 403)
-    }
+  const access = await orderAccess.check(req)
+  if ('errorCode' in access) throw new AigouOrderError(access.message, access.errorCode, access.status)
+  if (!access.isAdmin && !(await findLinkedAccount(access.userId, accountId))) {
+    throw new AigouOrderError('只能为当前用户关联账号办理业务', 'ACCOUNT_FORBIDDEN', 403)
   }
   const account = await getAccountById(accountId)
   if (!account || account.disabledAt) throw new AigouOrderError('账号不存在或已停用', 'ACCOUNT_NOT_FOUND', 404)
@@ -152,11 +141,7 @@ function customCartItem(body: Record<string, unknown>): AigouCartCatalogItem {
 router.get('/catalog', async (req: Request, res: Response<ApiResp<unknown>>) => {
   const requestId = crypto.randomUUID()
   try {
-    if (!isAdminRequest(req)) {
-      const user = await findCurrentUser(req)
-      if (!user) return fail(res, 401, '请先登录账号中心', requestId, 'UNAUTHENTICATED')
-      if (!user.permissions.businessOrder) return fail(res, 403, '当前用户未开启业务订购权限', requestId, 'BUSINESS_ORDER_FORBIDDEN')
-    }
+    if (!(await orderAccess.resolve(req, res, requestId))) return
     res.json({ ok: true, data: { presets: AIGOU_PRODUCT_PRESETS }, requestId })
   } catch (error) { handleError(res, error, requestId) }
 })
@@ -164,11 +149,7 @@ router.get('/catalog', async (req: Request, res: Response<ApiResp<unknown>>) => 
 router.get('/cart/catalog', async (req: Request, res: Response<ApiResp<unknown>>) => {
   const requestId = crypto.randomUUID()
   try {
-    if (!isAdminRequest(req)) {
-      const user = await findCurrentUser(req)
-      if (!user) return fail(res, 401, '请先登录账号中心', requestId, 'UNAUTHENTICATED')
-      if (!user.permissions.businessOrder) return fail(res, 403, '当前用户未开启业务订购权限', requestId, 'BUSINESS_ORDER_FORBIDDEN')
-    }
+    if (!(await orderAccess.resolve(req, res, requestId))) return
     const cartableCount = AIGOU_CART_CATALOG.filter((item) => item.cartable).length
     res.json({
       ok: true,

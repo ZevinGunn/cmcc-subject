@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useDialogDismiss } from '@/hooks/useDialogDismiss'
 import { createPortal } from 'react-dom'
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -21,18 +21,7 @@ export default function MessageDialog({
   secondaryAction?: { label: string; onClick: () => void }
 }) {
   const Icon = value.type === 'success' ? CheckCircle2 : value.type === 'error' ? AlertCircle : Info
-  useEffect(() => {
-    const previousOverflow = document.body.style.overflow
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    document.body.style.overflow = 'hidden'
-    document.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.body.style.overflow = previousOverflow
-      document.removeEventListener('keydown', onKeyDown)
-    }
-  }, [onClose])
+  useDialogDismiss(onClose)
 
   const content = (
     <div className="fixed inset-0 z-[150] flex items-center justify-center px-4">

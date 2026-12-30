@@ -1,3 +1,10 @@
+import { usePendingSso } from '@/hooks/usePendingSso'
+import { useWedAppTokenConfig } from '@/hooks/useWedAppTokenConfig'
+import { readJsonResponse } from '@/lib/accountResponse'
+import type { ApiResponse as ApiResp, ApiFailure as ApiErr } from '../../shared/apiResponse'
+import { parseActivationSummary, type ActivationSummary } from '../../shared/accountActivation'
+import { onlyDigits, formatBeijingDateTime, formatLoginMethod, type LastLoginMethod } from '@/lib/accountDisplay'
+import MaintenanceTotals from '@/components/MaintenanceTotals'
 import BrandLogo from '@/components/BrandLogo'
 import PhoneInput from '@/components/PhoneInput'
 import AccountActionMenu, { type AccountMenuAction } from '@/components/AccountActionMenu'
@@ -36,7 +43,6 @@ import {
   Phone,
   Pin,
   PinOff,
-  Puzzle,
   QrCode,
   RefreshCcw,
   Save,
@@ -55,28 +61,19 @@ import SsoNavigationDialog from '@/components/SsoNavigationDialog'
 import CallbackAppointmentDialog, { type CallbackAccount } from '@/components/CallbackAppointmentDialog'
 import {
   extractXdrReceive,
+  updateXdrCache,
+  type XdrCache,
   formatPrizeNames,
   loadXdrPrizeMap,
 } from '@/lib/xdrPrize'
 import { reorderAccountsForDrop } from '@/lib/accountOrder'
 import { calculateViewportMenuPosition, type ViewportMenuPosition } from '@/lib/floatingMenu'
 
-type ApiOk<T> = { ok: true; data: T; message?: string; requestId?: string }
-type ApiErr = {
-  ok: false
-  message: string
-  errorCode?: string
-  requestId?: string
-  phase?: string
-  debug?: unknown
-}
-type ApiResp<T> = ApiOk<T> | ApiErr
-
 const ACCOUNT_IDS_KEY = 'public_login_account_ids'
+const COMMAND_PUBLIC_LINK_ID = '9da856cb57ff'
 const ACCOUNTS_CACHE_KEY = 'public_login_accounts'
 const CACHE_VALID_MS = 50 * 60 * 1000
 const SMS_EXPIRY_WARN_MS = 12 * 60 * 60 * 1000
-const WED_APP_TOKEN_CONFIG_KEY = 'wed_recharge_app_token_config'
 const ACCOUNT_VIEW_MODE_KEY = 'public_login_account_view_mode'
 
 type AccountViewMode = 'grid' | 'list'
@@ -104,7 +101,8 @@ type AccountSummary = {
   cookieUpdatedAt?: string
   cookieInvalidAt?: string
   cookieInvalidReason?: string
-  lastLoginMethod?: 'cmcc_sms' | 'cmcc_qr' | 'yunpan' | 'manual_cookie'
+  lastLoginMethod?: LastLoginMethod
+  hasCmccNativeAppCookie?: boolean
   lastLoginAt?: string
   cookieSource?: 'sms' | 'qr' | 'yunpan' | 'manual' | 'qqt_sso'
   cookieExpireAt?: string
@@ -228,29 +226,10 @@ type QrLoginFlowState = {
   expiresInSeconds?: number
 }
 
-type ActivationSummary = {
-  status?: number | string
-  message?: string
-  resultStatusCode?: number | string
-  resultStatusDesc?: string
-  dataResultCode?: string
-  dataResultDesc?: string
-  tariffPackages?: string
-  customerAssignment?: string
-  brandLevelName?: string
-  telNumStar?: string
-  oprTime?: string
-  id?: string
-}
-
 type MessageNotice = {
   id: number
   type: 'success' | 'error'
   text: string
-}
-
-function onlyDigits(value: string): string {
-  return value.replace(/\D+/g, '')
 }
 
 function appRoute(path: string): string {
@@ -258,82 +237,6 @@ function appRoute(path: string): string {
   if (pathname.startsWith('/app/cmcc-public')) return `/app/cmcc-public${path}`
   if (pathname.startsWith('/app/cmcc-user')) return `/app/cmcc-user${path}`
   return path
-}
-
-function formatBeijingDateTime(isoText?: string): string {
-  if (!isoText) return '—'
-  const date = new Date(isoText)
-  if (Number.isNaN(date.getTime())) return isoText
-  const parts = new Intl.DateTimeFormat('zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  }).formatToParts(date)
-  const map: Record<string, string> = {}
-  for (const p of parts) {
-    if (p.type !== 'literal') map[p.type] = p.value
-  }
-  if (
-    !map.year ||
-    !map.month ||
-    !map.day ||
-    !map.hour ||
-    !map.minute ||
-    !map.second
-  ) {
-    return isoText
-  }
-  return `${map.year}年${map.month}月${map.day}日 ${map.hour}:${map.minute}:${map.second}`
-}
-
-function parseActivationSummary(
-  rawText: string,
-): ActivationSummary | undefined {
-  try {
-    const parsed = JSON.parse(rawText) as Record<string, unknown>
-    if (!parsed || typeof parsed !== 'object') return undefined
-    const resultStatus = (parsed.resultStatus ?? {}) as Record<string, unknown>
-    const data = (parsed.data ?? {}) as Record<string, unknown>
-    const resultData = (data.resultData ?? {}) as Record<string, unknown>
-    return {
-      status: parsed.status as number | string | undefined,
-      message: typeof parsed.message === 'string' ? parsed.message : undefined,
-      resultStatusCode: resultStatus.resultCode as number | string | undefined,
-      resultStatusDesc:
-        typeof resultStatus.resultDesc === 'string'
-          ? resultStatus.resultDesc
-          : undefined,
-      dataResultCode:
-        typeof data.resultCode === 'string' ? data.resultCode : undefined,
-      dataResultDesc:
-        typeof data.resultDesc === 'string' ? data.resultDesc : undefined,
-      tariffPackages:
-        typeof resultData.tariffPackages === 'string'
-          ? resultData.tariffPackages
-          : undefined,
-      customerAssignment:
-        typeof resultData.customerAssignment === 'string'
-          ? resultData.customerAssignment
-          : undefined,
-      brandLevelName:
-        typeof resultData.brandLevelName === 'string'
-          ? resultData.brandLevelName
-          : undefined,
-      telNumStar:
-        typeof resultData.telNumStar === 'string'
-          ? resultData.telNumStar
-          : undefined,
-      oprTime: typeof data.oprTime === 'string' ? data.oprTime : undefined,
-      id: typeof parsed.id === 'string' ? parsed.id : undefined,
-    }
-  } catch {
-    return undefined
-  }
 }
 
 function parseSignMessage(result: unknown): string {
@@ -443,13 +346,6 @@ function getQqtListProfile(
   }
 }
 
-function formatLoginMethod(method?: AccountSummary['lastLoginMethod']): string {
-  if (method === 'cmcc_qr') return 'App扫码'
-  if (method === 'yunpan') return '云盘'
-  if (method === 'manual_cookie') return '手动CK'
-  return '验证码'
-}
-
 function isAccountCacheFresh(account: AccountSummary): boolean {
   const latestMs = Math.max(
     parseMs(account.cookieUpdatedAt),
@@ -501,59 +397,12 @@ async function postJson<T>(url: string, body: unknown): Promise<ApiResp<T>> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
-  return readJsonResponse<T>(res)
-}
-
-async function copyText(text: string): Promise<void> {
-  if (navigator.clipboard && window.isSecureContext) {
-    await navigator.clipboard.writeText(text)
-    return
-  }
-  const textarea = document.createElement('textarea')
-  textarea.value = text
-  textarea.style.position = 'fixed'
-  textarea.style.opacity = '0'
-  document.body.appendChild(textarea)
-  textarea.select()
-  const copied = document.execCommand('copy')
-  textarea.remove()
-  if (!copied) throw new Error('复制失败，请检查浏览器剪切板权限')
+  return readJsonResponse<T>(res, 'public-api')
 }
 
 async function getJson<T>(url: string): Promise<ApiResp<T>> {
   const res = await fetch(url, { method: 'GET' })
-  return readJsonResponse<T>(res)
-}
-
-async function readJsonResponse<T>(res: Response): Promise<ApiResp<T>> {
-  const text = await res.text()
-  if (!text.trim()) {
-    return {
-      ok: false,
-      message: `接口返回为空（HTTP ${res.status}）`,
-      errorCode: 'EMPTY_RESPONSE',
-    }
-  }
-  try {
-    const json = JSON.parse(text) as ApiResp<T>
-    if (!json.ok) console.warn('[public-api-error]', json)
-    return json
-  } catch {
-    const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 500)
-    console.warn('[public-api-invalid-json]', {
-      status: res.status,
-      statusText: res.statusText,
-      bodySnippet: snippet,
-    })
-    const looksHtml = /^<!doctype|^<html|<body/i.test(snippet)
-    return {
-      ok: false,
-      message: looksHtml
-        ? `接口临时返回了页面内容（HTTP ${res.status}），请稍后重试`
-        : `接口返回格式异常（HTTP ${res.status}${snippet ? `：${snippet}` : ''}）`,
-      errorCode: 'INVALID_JSON',
-    }
-  }
+  return readJsonResponse<T>(res, 'public-api')
 }
 
 function buildClientHeaders(): Record<string, string> {
@@ -624,25 +473,11 @@ export default function PublicLogin() {
   >({})
   const [signingById, setSigningById] = useState<Record<string, boolean>>({})
   const [signStateById, setSignStateById] = useState<Record<string, SignState>>({})
-  const [xdrById, setXdrById] = useState<
-    Record<
-      string,
-      { prodList: number[]; enjoycollectabletimes?: number; updatedAt?: string }
-    >
-  >({})
+  const [xdrById, setXdrById] = useState<XdrCache>({})
   const [xdrPrizeMap, setXdrPrizeMap] = useState<Record<string, string>>({})
   const [messageNotice, setMessageNotice] = useState<MessageNotice | null>(null)
-  const [pendingSso, setPendingSso] = useState<{ url: string; destination: string } | null>(null)
   const [yunpanActionBusy, setYunpanActionBusy] = useState('')
   const yunpanActionInFlight = useRef(false)
-  useEffect(() => {
-    if (!pendingSso) return
-    const timer = window.setTimeout(() => {
-      setPendingSso(null)
-      setError('链接已放置较久，请重新生成')
-    }, 120000)
-    return () => window.clearTimeout(timer)
-  }, [pendingSso])
   const [callbackAccount, setCallbackAccount] = useState<CallbackAccount | null>(null)
   const [qqtSspid, setQqtSspid] = useState<string>('75442')
   const [linkValidated, setLinkValidated] = useState(false)
@@ -658,11 +493,11 @@ export default function PublicLogin() {
   const [taskLogModalTask, setTaskLogModalTask] = useState<BatchTaskSummary | null>(null)
   const [dailyLogModal, setDailyLogModal] = useState<{ title: string; states: DailyTaskState[] } | null>(null)
   const [showWedRechargeRunConfig, setShowWedRechargeRunConfig] = useState(false)
-  const [wedRechargeUseAppToken, setWedRechargeUseAppToken] = useState(false)
-  const [appTokenInput, setAppTokenInput] = useState('')
-  const [appTokenActivitySid, setAppTokenActivitySid] = useState('')
-  const [appTokenUserCheckId, setAppTokenUserCheckId] = useState('')
-  const [wedAppTokenConfigLoaded, setWedAppTokenConfigLoaded] = useState(false)
+  const {
+    wedRechargeUseAppToken, setWedRechargeUseAppToken,
+    appTokenInput, setAppTokenInput, appTokenActivitySid, setAppTokenActivitySid,
+    appTokenUserCheckId, setAppTokenUserCheckId,
+  } = useWedAppTokenConfig()
   const [publicWedUseGlobalConfig, setPublicWedUseGlobalConfig] = useState(true)
   const [publicWedAppTokenInput, setPublicWedAppTokenInput] = useState('')
   const [publicWedAppTokenActivitySid, setPublicWedAppTokenActivitySid] = useState('')
@@ -705,6 +540,18 @@ export default function PublicLogin() {
     },
     [showMessage],
   )
+
+  const { pendingSso, setPendingSso, openPendingSsoUrl, copyPendingSsoUrl } =
+    usePendingSso(setSuccess, setError, 'confirmed')
+
+  useEffect(() => {
+    if (!pendingSso) return
+    const timer = window.setTimeout(() => {
+      setPendingSso(null)
+      setError('链接已放置较久，请重新生成')
+    }, 120000)
+    return () => window.clearTimeout(timer)
+  }, [pendingSso, setPendingSso, setError])
 
   useEffect(() => {
     if (!messageNotice) return undefined
@@ -757,6 +604,12 @@ export default function PublicLogin() {
   const normalizedCode = useMemo(() => onlyDigits(code).slice(0, 6), [code])
   const phoneValid = /^1\d{10}$/.test(normalizedPhone)
   const hasPublicAccess = Boolean(publicUser || (linkId && linkValidated))
+  const canAccessWorkspaceCommands = Boolean(
+    publicUser &&
+      publicUser.username.trim().toLowerCase() === 'zevingunn' &&
+      linkId === COMMAND_PUBLIC_LINK_ID &&
+      linkValidated,
+  )
   const canSend =
     phoneValid &&
     cooldown === 0 &&
@@ -932,14 +785,7 @@ export default function PublicLogin() {
       if (!r.ok) return
       const parsed = extractXdrReceive(r.data.receive)
       if (!parsed) return
-      setXdrById((prev) => ({
-        ...prev,
-        [id]: {
-          prodList: parsed.prodList,
-          enjoycollectabletimes: parsed.enjoycollectabletimes,
-          updatedAt: new Date().toISOString(),
-        },
-      }))
+      setXdrById((prev) => updateXdrCache(prev, id, parsed))
     } catch {
       // ignore
     }
@@ -947,10 +793,7 @@ export default function PublicLogin() {
 
   function hydrateCachedRuntime(list: AccountSummary[]) {
     const nextActivation: Record<string, ActivationSummary | null> = {}
-    const nextXdr: Record<
-      string,
-      { prodList: number[]; enjoycollectabletimes?: number; updatedAt?: string }
-    > = {}
+    const nextXdr: XdrCache = {}
     for (const acc of list) {
       if (acc.activationInfo) {
         nextActivation[acc.id] = parseActivationFromRecord(acc.activationInfo) ?? null
@@ -959,8 +802,7 @@ export default function PublicLogin() {
         const parsed = extractXdrReceive(acc.xdrReceive)
         if (parsed) {
           nextXdr[acc.id] = {
-            prodList: parsed.prodList,
-            enjoycollectabletimes: parsed.enjoycollectabletimes,
+            ...parsed,
             updatedAt: acc.xdrReceiveUpdatedAt,
           }
         }
@@ -1263,19 +1105,20 @@ export default function PublicLogin() {
     }
   }
 
-  async function jumpToQqtZone(accountId: string) {
+  async function jumpToQqt(accountId: string, target: 'zone' | 'xingdong' = 'zone') {
     setError(null)
     setSuccess(null)
     try {
       const query = linkId ? `?publicLinkId=${encodeURIComponent(linkId)}` : ''
       const r = await postJson<AigouSsoLinkResult>(
         `/api/accounts/${accountId}/qqt/sso-link${query}`,
-        {},
+        { target },
       )
-      if (!r.ok) throw new Error(r.message || '生成全球通专区跳转链接失败')
-      setPendingSso({ url: r.data.ssoUrl, destination: '全球通专区' })
+      const destination = target === 'xingdong' ? '全球通星动日' : '全球通专区'
+      if (!r.ok) throw new Error(r.message || `生成${destination}跳转链接失败`)
+      setPendingSso({ url: r.data.ssoUrl, destination })
     } catch (e) {
-      setError(e instanceof Error ? e.message : '生成全球通专区跳转链接失败')
+      setError(e instanceof Error ? e.message : '生成全球通跳转链接失败')
     }
   }
 
@@ -1332,24 +1175,6 @@ export default function PublicLogin() {
     } finally {
       yunpanActionInFlight.current = false
       setYunpanActionBusy('')
-    }
-  }
-
-  function openPendingSsoUrl() {
-    if (!pendingSso) return
-    window.open(pendingSso.url, '_blank', 'noopener,noreferrer')
-    setSuccess(`已在新标签页打开${pendingSso.destination}`)
-    setPendingSso(null)
-  }
-
-  async function copyPendingSsoUrl() {
-    if (!pendingSso) return
-    try {
-      await copyText(pendingSso.url)
-      setSuccess(`${pendingSso.destination}跳转链接已复制`)
-      setPendingSso(null)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '复制链接失败')
     }
   }
 
@@ -1553,7 +1378,7 @@ export default function PublicLogin() {
 
   function formatTaskTypeName(type: BatchTaskSummary['type']): string {
     if (type === 'sign') return '一键签到'
-    if (type === 'refresh_and_sign') return '刷新+签到+拼图'
+    if (type === 'refresh_and_sign') return '刷新+签到'
     if (type === 'wed_recharge') return '周三拼图'
     if (type === 'yunpan_activate') return '置换云盘全球通 Token'
     if (type === 'ck_maintenance') return '一键维护'
@@ -1624,11 +1449,33 @@ export default function PublicLogin() {
   }
 
   function buildWedRechargeRequestPayload(): Record<string, unknown> {
-    return { useAppToken: false }
+    if (!wedRechargeUseAppToken) return { useAppToken: false }
+    return {
+      useAppToken: true,
+      appTokenLogin: buildWedRechargeAppTokenLoginInput(),
+    }
   }
 
   function buildPublicWedRechargeRunPayload(): Record<string, unknown> {
-    return { useAppToken: false }
+    return buildWedRechargeRequestPayload()
+  }
+
+  function validateWedRechargeAppTokenInput(): boolean {
+    if (!wedRechargeUseAppToken) return true
+    const appTokenLogin = buildWedRechargeAppTokenLoginInput()
+    const token = String(appTokenLogin?.token || appTokenLogin?.appToken || '').trim()
+    const sid = String(appTokenLogin?.sid || '').trim()
+    const loginUrl = String(appTokenLogin?.loginUrl || '').trim()
+    const activityUrl = String(appTokenLogin?.activityUrl || '').trim()
+    if (!token) {
+      setError('全局 appToken 配置缺少 token，请先在管理端完成配置')
+      return false
+    }
+    if (!sid && !loginUrl && !activityUrl) {
+      setError('全局 appToken 配置缺少活动 sid/token，请先在管理端完成配置')
+      return false
+    }
+    return true
   }
 
   async function importWedRechargeHar(file: File): Promise<void> {
@@ -1768,6 +1615,9 @@ export default function PublicLogin() {
         setError('请先填写 SSPID')
         return
       }
+      if ((type === 'wed_recharge') && !validateWedRechargeAppTokenInput()) {
+        return
+      }
       const r = await postJson<{ task: BatchTaskSummary; reused: boolean }>(
         type === 'cmcc_auto_checkin'
           ? '/api/tasks/cmcc-auto-checkin'
@@ -1792,7 +1642,7 @@ export default function PublicLogin() {
           autoTaskList: true,
           draw: false,
           forceDaily: true,
-          ...(type === 'wed_recharge' || type === 'refresh_and_sign'
+          ...(type === 'wed_recharge'
             ? wedRechargePayload ?? buildWedRechargeRequestPayload()
             : {}),
         },
@@ -1826,42 +1676,6 @@ export default function PublicLogin() {
     await startLinkBatchTask('wed_recharge', buildPublicWedRechargeRunPayload())
     setShowWedRechargeRunConfig(false)
   }
-
-  useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(WED_APP_TOKEN_CONFIG_KEY)
-      if (raw) {
-        const parsed = JSON.parse(raw) as {
-          enabled?: boolean
-          appTokenInput?: string
-          sid?: string
-          userCheckId?: string
-        }
-        setWedRechargeUseAppToken(typeof parsed.enabled === 'boolean' ? parsed.enabled : true)
-        if (typeof parsed.appTokenInput === 'string') setAppTokenInput(parsed.appTokenInput)
-        if (typeof parsed.sid === 'string') setAppTokenActivitySid(parsed.sid)
-        if (typeof parsed.userCheckId === 'string') setAppTokenUserCheckId(parsed.userCheckId)
-      }
-    } catch {
-      // ignore invalid local config
-    } finally {
-      setWedAppTokenConfigLoaded(true)
-    }
-  }, [])
-
-  useEffect(() => {
-    if (!wedAppTokenConfigLoaded) return
-    try {
-      window.localStorage.setItem(WED_APP_TOKEN_CONFIG_KEY, JSON.stringify({
-        enabled: wedRechargeUseAppToken,
-        appTokenInput,
-        sid: appTokenActivitySid,
-        userCheckId: appTokenUserCheckId,
-      }))
-    } catch {
-      // ignore storage failures
-    }
-  }, [appTokenActivitySid, appTokenInput, appTokenUserCheckId, wedAppTokenConfigLoaded, wedRechargeUseAppToken])
 
   useEffect(() => {
     if (initialLoadRef.current) return
@@ -1911,6 +1725,11 @@ export default function PublicLogin() {
     if (!linkId) return
     void refreshLinkAccounts(true, linkId, { refreshStale: true })
   }, [linkId, refreshLinkAccounts])
+
+  useEffect(() => {
+    if (!linkId || !publicUser) return
+    void refreshLinkAccounts(true, linkId, { refreshStale: false })
+  }, [linkId, publicUser?.id, refreshLinkAccounts])
 
   useEffect(() => {
     if (!taskScopeId) {
@@ -2360,7 +2179,7 @@ export default function PublicLogin() {
     const latestAccounts = publicUser
       ? await refreshUserAccounts()
       : await refreshLinkAccounts(true, linkId, { refreshStale: false })
-    setSuccess(args.warning || (args.method === 'yunpan' ? args.cookie ? '云盘登录成功，全球通 Token 与 10086 CK 已更新' : '云盘登录成功，全球通 Token 已更新' : '登录成功，账号信息已更新'))
+    setSuccess(args.warning || (args.method === 'yunpan' ? args.cookie ? '云盘登录成功，全球通 Token 与 10086 CK 已更新' : '云盘登录成功，全球通 Token 已更新' : args.method === 'cmcc_app_cookie' ? '中国移动 App 会话已保存' : '登录成功，账号信息已更新'))
     if (latestAccounts?.length) {
       window.setTimeout(() => scrollToAccountCard(args.accountId), 180)
     }
@@ -2477,14 +2296,12 @@ export default function PublicLogin() {
       { label: '全球通信息查询', icon: BarChart3, disabled: !args.accountUsable,
         onSelect: navigate(`/benefits/global-telecom?${globalParams.toString()}`) },
       { label: '全球通专区', icon: KeyRound, disabled: !login.loggedIn,
-        onSelect: select(() => jumpToQqtZone(acc.id)) },
+        onSelect: select(() => jumpToQqt(acc.id, 'zone')) },
+      { label: '全球通星动日', icon: CalendarDays, disabled: !login.loggedIn,
+        onSelect: select(() => jumpToQqt(acc.id, 'xingdong')) },
       { label: '全球通签到', icon: CheckCircle2, disabled: !args.accountUsable || args.isSigning || !qqtSspid.trim(),
         onSelect: select(() => signAccount(acc.id)) },
     ]
-    if (publicUser) globalActions.push({
-      label: '周三拼图互转', icon: Puzzle,
-      onSelect: navigate(`/benefits/wed-puzzle?from=public${linkId ? `&link=${encodeURIComponent(linkId)}` : ''}`),
-    })
     if (login.hasYunpan) globalActions.push({
       label: '置换全球通 Token', icon: RefreshCcw, disabled: Boolean(yunpanActionBusy),
       onSelect: select(() => runYunpanAction(acc.id, 'refresh')),
@@ -2570,7 +2387,7 @@ export default function PublicLogin() {
         publicLinkId={linkId || undefined}
         defaultMethod={
           loginDialogAccount?.lastLoginMethod === 'cmcc_qr' ||
-          loginDialogAccount?.lastLoginMethod === 'manual_cookie' || loginDialogAccount?.lastLoginMethod === 'yunpan'
+          loginDialogAccount?.lastLoginMethod === 'manual_cookie' || loginDialogAccount?.lastLoginMethod === 'yunpan' || loginDialogAccount?.lastLoginMethod === 'app_token' || loginDialogAccount?.hasCmccNativeAppCookie
             ? loginDialogAccount.lastLoginMethod
             : 'cmcc_sms'
         }
@@ -2626,11 +2443,31 @@ export default function PublicLogin() {
                 </p>
               </div>
               {publicUser ? (
-                <PublicExperienceControls
-                  userId={publicUser.id}
-                  initialData={announcementBootstrap}
-                  onNotify={showMessage}
-                />
+                <div className="flex shrink-0 items-start gap-2">
+                  {canAccessWorkspaceCommands ? (
+                    <>
+                      <a
+                        href={appRoute(`/v2/workspace?publicLinkId=${encodeURIComponent(linkId)}`)}
+                        className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 text-xs font-medium text-blue-800 hover:bg-blue-100"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        灵犀工作台
+                      </a>
+                      <a
+                        href={appRoute(`/v2/workspace/commands?publicLinkId=${encodeURIComponent(linkId)}`)}
+                        className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
+                      >
+                        <KeyRound className="h-3.5 w-3.5" />
+                        口令任务
+                      </a>
+                    </>
+                  ) : null}
+                  <PublicExperienceControls
+                    userId={publicUser.id}
+                    initialData={announcementBootstrap}
+                    onNotify={showMessage}
+                  />
+                </div>
               ) : null}
             </div>
             {redirectTarget ? (
@@ -3152,7 +2989,6 @@ export default function PublicLogin() {
               </span>
             </div> */}
             <div data-onboarding="batch-actions" className="mb-2 grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-              {publicUser && <button type="button" onClick={() => { window.location.href = appRoute(`/benefits/wed-puzzle?from=public${linkId ? `&link=${encodeURIComponent(linkId)}` : ''}`) }} className="inline-flex h-8 min-w-0 items-center justify-center gap-1 rounded-md bg-blue-50 px-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100"><Puzzle className="h-3.5 w-3.5" />拼图互转号码池</button>}
               <button
                 type="button"
                 onClick={() => void startLinkBatchTask('ck_maintenance')}
@@ -3212,21 +3048,6 @@ export default function PublicLogin() {
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : <CalendarDays className="h-3.5 w-3.5" />}
                 一键补签+一键盲盒
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowWedRechargeRunConfig(true)}
-                disabled={!hasTaskAccess || cmccAccountCount === 0 || linkTaskRunning}
-                className={cn(
-                  'inline-flex h-8 min-w-0 items-center justify-center gap-1 rounded-md px-1 text-[11px] font-medium',
-                  hasTaskAccess && cmccAccountCount > 0 && !linkTaskRunning
-                    ? 'bg-amber-50 text-amber-700 hover:bg-amber-100'
-                    : 'cursor-not-allowed bg-zinc-100 text-zinc-400',
-                )}>
-                {linkTaskRunning && activeLinkTask?.type === 'wed_recharge' ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : <Puzzle className="h-3.5 w-3.5" />}
-                一键拼图
               </button>
             </div>
             {activeLinkTask ? (
@@ -3397,22 +3218,7 @@ export default function PublicLogin() {
                       ? xdrPrizeNames
                       : '未领取'
                     : '—'
-                  const wedTaskItem =
-                    activeLinkTask?.type === 'wed_recharge'
-                      ? activeLinkTask.items.find((item) => item.accountId === acc.id)
-                      : undefined
-                  const wedStatusText = wedTaskItem
-                    ? wedTaskItem.status === 'running'
-                      ? '进行中'
-                      : wedTaskItem.status === 'success'
-                        ? '已完成'
-                        : wedTaskItem.status === 'failed'
-                          ? '失败'
-                          : wedTaskItem.status === 'skipped'
-                            ? '已跳过'
-                            : '排队中'
-                    : `未参与：当前次数 ${acc.wedRechargeInfo?.drawTimes ?? '—'}`
-                  const todayStates = dailyTaskStates[acc.id] ?? []
+                  const todayStates = (dailyTaskStates[acc.id] ?? []).filter(state => state.taskType !== 'wed_puzzle')
                   return (
                     <div
                       key={acc.id}
@@ -3456,7 +3262,7 @@ export default function PublicLogin() {
                             )}
                           </div>
                           <div className="text-xs text-zinc-500">
-                            登录方式: {login.hasYunpan && login.hasCmcc ? '10086 + 云盘' : login.yunpanOnly ? '云盘' : formatLoginMethod(acc.lastLoginMethod)}
+                            登录方式: {login.primary10086 ? formatLoginMethod(acc.lastLoginMethod) : login.hasYunpan ? '云盘' : formatLoginMethod(acc.lastLoginMethod)}
                             {effectiveLoginExpireAt
                               ? ` | 到期: ${formatBeijingDateTime(effectiveLoginExpireAt)} ${formatSmsExpiryStatus(effectiveLoginExpireAt)}`
                               : ''}
@@ -3518,25 +3324,6 @@ export default function PublicLogin() {
                         <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-zinc-600">
                           签到 {signState?.message ?? '—'}
                         </span>
-                        {login.hasCmcc ? <button
-                          type="button"
-                          onClick={() => activeLinkTask ? openTaskLogModal(activeLinkTask) : undefined}
-                          disabled={!wedTaskItem || !activeLinkTask}
-                          className={cn(
-                            'inline-flex items-center gap-1 rounded-full px-2 py-0.5',
-                            wedTaskItem?.status === 'running'
-                              ? 'bg-sky-50 text-sky-700'
-                              : wedTaskItem?.status === 'success'
-                                ? 'bg-emerald-50 text-emerald-700'
-                                : wedTaskItem?.status === 'failed'
-                                  ? 'bg-red-50 text-red-700'
-                                  : wedTaskItem
-                                    ? 'bg-zinc-100 text-zinc-600'
-                                    : 'cursor-not-allowed bg-zinc-100 text-zinc-400',
-                          )}>
-                          {wedTaskItem ? <FileText className="h-3 w-3" /> : null}
-                          周三拼图 {wedStatusText}
-                        </button> : null}
                         <button
                           type="button"
                           onClick={() => toggleAccountDetails(acc.id)}
@@ -3791,6 +3578,7 @@ export default function PublicLogin() {
                   <div className="rounded-lg bg-red-50 p-2 text-red-700">失败：{taskLogModalTask.failedCount}</div>
                   <div className="rounded-lg bg-zinc-50 p-2">跳过：{taskLogModalTask.skippedCount}</div>
                 </div>
+                {taskLogModalTask.type === 'ck_maintenance' && <MaintenanceTotals items={taskLogModalTask.items} />}
                 {taskLogModalTask.items.map((item) => (
                   <div key={item.id} className="mb-2 rounded-lg border border-zinc-200 bg-white p-3 text-xs">
                     <div className="flex items-center justify-between gap-2">

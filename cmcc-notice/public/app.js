@@ -65,39 +65,6 @@ function renderResults(items) {
   setCount(items.length);
 }
 
-function base64ToBytes(base64) {
-  const normalized = normalizeBase64(base64);
-  const binary = atob(normalized);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
-}
-
-function normalizeBase64(value) {
-  const trimmed = String(value || "").trim();
-  const noSpace = trimmed.replace(/\s+/g, "");
-  if (!noSpace) return "";
-  if (/^[A-Za-z0-9+/=]+$/.test(noSpace)) {
-    return noSpace;
-  }
-  const urlSafe = noSpace.replace(/-/g, "+").replace(/_/g, "/");
-  if (!/^[A-Za-z0-9+/=]+$/.test(urlSafe)) {
-    return noSpace;
-  }
-  const padding = urlSafe.length % 4;
-  if (padding === 2) return `${urlSafe}==`;
-  if (padding === 3) return `${urlSafe}=`;
-  if (padding === 1) return `${urlSafe}===`;
-  return urlSafe;
-}
-
-function isBase64Like(value) {
-  const normalized = normalizeBase64(value);
-  return Boolean(normalized && /^[A-Za-z0-9+/=]+$/.test(normalized));
-}
-
 function coerceJson(value) {
   if (!value) return null;
   if (typeof value === "object") return value;
@@ -179,7 +146,7 @@ function pkcs7Unpad(bytes) {
 }
 
 async function decryptAES(base64Cipher, key, iv) {
-  const cipherBytes = base64ToBytes(base64Cipher);
+  const cipherBytes = noticeApi.base64ToBytes(base64Cipher);
   const keyBytes = new TextEncoder().encode(key);
   const ivBytes = new TextEncoder().encode(iv);
 
@@ -201,23 +168,10 @@ async function decryptAES(base64Cipher, key, iv) {
   return new TextDecoder().decode(plainBytes);
 }
 
-async function fetchJson(url) {
-  const res = await fetch(url);
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || "请求失败");
-  }
-  return res.json();
-}
-
 async function updateHealth() {
-  try {
-    const data = await fetchJson("/api/health");
-    if (data.env && data.env.toLowerCase() === "gray") {
-      RESP_KEY = GRAY_KEYS.respKey;
-      RESP_IV = GRAY_KEYS.iv;
-    }
-  } catch (err) {
+  if (await noticeApi.isGray()) {
+    RESP_KEY = GRAY_KEYS.respKey;
+    RESP_IV = GRAY_KEYS.iv;
   }
 }
 
@@ -230,7 +184,7 @@ async function handleFetchLatest() {
     const url = params.toString()
       ? `/api/announcements?${params.toString()}`
       : "/api/announcements";
-    const data = await fetchJson(url);
+    const data = await noticeApi.json(url);
     if (!data.body && !data.parsedBody) {
       setMeta("接口返回异常，未获取到 body");
       renderResults([]);
@@ -244,7 +198,7 @@ async function handleFetchLatest() {
       if (!(window.crypto && window.crypto.subtle)) {
         throw new Error("当前通过非安全上下文访问，浏览器无法在前端解密。请改用 HTTPS，或继续使用当前服务端解密返回。");
       }
-      if (!isBase64Like(data.body)) {
+      if (!noticeApi.isBase64Like(data.body)) {
         throw new Error("响应内容不是有效的 base64 字符串");
       }
       const decrypted = await decryptAES(data.body, RESP_KEY, RESP_IV);

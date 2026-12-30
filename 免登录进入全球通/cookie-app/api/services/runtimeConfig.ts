@@ -53,6 +53,16 @@ function assertDatabaseName(databaseName: string): void {
   }
 }
 
+export function withPrismaConnectionLimit(databaseUrl: string): string {
+  assertPostgresUrl(databaseUrl)
+  const url = new URL(databaseUrl)
+  // 两个 Prisma 客户端与工作台共用 PostgreSQL，避免按 CPU 数各占 21 条连接。
+  if (!url.searchParams.has('connection_limit')) {
+    url.searchParams.set('connection_limit', '8')
+  }
+  return url.toString()
+}
+
 export function deriveCredentialsDatabaseUrl(databaseUrl: string): string {
   assertPostgresUrl(databaseUrl)
   const databaseName =
@@ -117,6 +127,7 @@ export function getAppEnv(): string {
 export const __test__ = {
   resolveEnvFiles,
   assertPostgresUrl,
+  withPrismaConnectionLimit,
   deriveCredentialsDatabaseUrl,
   assertEncryptionKey,
 }

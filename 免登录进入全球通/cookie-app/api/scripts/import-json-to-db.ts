@@ -1,58 +1,9 @@
 import 'dotenv/config'
 
-import fs from 'node:fs/promises'
-import path from 'node:path'
-
+import { readLegacyStores } from './legacyJson.js'
 import { getPrisma } from '../services/prisma.js'
 import { encryptJson, maybeEncryptString } from '../services/cryptoBox.js'
 import { upsertEncryptedCredentialRow } from '../services/credentialsStore.js'
-
-type AccountRecordJson = {
-  id: string
-  phone: string
-  label?: string
-  displayPhone?: string
-  cookie?: string
-  cookieUpdatedAt?: string
-  cookieCheckedAt?: string
-  cookieInvalidAt?: string
-  cookieInvalidReason?: string
-  requestHeaders?: Record<string, string>
-  newHomeUrl?: string
-  qqtAccessToken?: string
-  qqtAccessTokenCheckedAt?: string
-  qqtInfo?: Record<string, unknown>
-  createdAt: string
-  updatedAt: string
-}
-
-type AccountsStoreFileV1 = {
-  version: 1
-  updatedAt: string
-  accounts: Record<string, AccountRecordJson>
-}
-
-type PublicLinksStoreFileV1 = {
-  version: 1
-  updatedAt: string
-  links: Record<
-    string,
-    { id: string; accountIds: string[]; createdAt: string; updatedAt: string }
-  >
-}
-
-function resolvePathFromEnv(envKey: string, fallbackRel: string): string {
-  const v = process.env[envKey]
-  if (v && v.trim()) {
-    return path.isAbsolute(v) ? v : path.resolve(process.cwd(), v)
-  }
-  return path.resolve(process.cwd(), fallbackRel)
-}
-
-async function readJsonFile<T>(filePath: string): Promise<T> {
-  const text = await fs.readFile(filePath, 'utf8')
-  return JSON.parse(text) as T
-}
 
 function parseIsoDate(value?: string): Date | null {
   if (!value) return null
@@ -64,24 +15,7 @@ function parseIsoDate(value?: string): Date | null {
 export async function main() {
   const prisma = getPrisma()
 
-  const accountsPath = resolvePathFromEnv(
-    'ACCOUNTS_STORE_PATH',
-    path.join('data', 'cmcc-accounts.json'),
-  )
-  const linksPath = resolvePathFromEnv(
-    'PUBLIC_LINKS_STORE_PATH',
-    path.join('data', 'public-links.json'),
-  )
-
-  const accountsRaw = await readJsonFile<AccountsStoreFileV1>(accountsPath)
-  if (!accountsRaw || accountsRaw.version !== 1 || !accountsRaw.accounts) {
-    throw new Error(`Invalid accounts store: ${accountsPath}`)
-  }
-
-  const linksRaw = await readJsonFile<PublicLinksStoreFileV1>(linksPath).catch(
-    () => null,
-  )
-
+  const { accountsRaw, linksRaw } = await readLegacyStores()
   const accounts = Object.values(accountsRaw.accounts)
 
   let upserted = 0
@@ -168,8 +102,8 @@ export async function main() {
   let linkCount = 0
   let linkEdges = 0
 
-  if (linksRaw && (linksRaw as PublicLinksStoreFileV1).version === 1 && (linksRaw as PublicLinksStoreFileV1).links) {
-    const links = Object.values((linksRaw as PublicLinksStoreFileV1).links)
+  if (linksRaw && linksRaw.version === 1 && linksRaw.links) {
+    const links = Object.values(linksRaw.links)
     for (const link of links) {
       await prisma.publicLink.upsert({
         where: { id: link.id },

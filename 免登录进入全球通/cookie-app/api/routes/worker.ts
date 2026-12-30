@@ -5,7 +5,6 @@ import {
 } from '../services/cmcc10086.js'
 import { qqtReplaceToken } from '../services/qqtSign.js'
 import {
-  clearAccountCookie,
   getAccountById,
   listAccounts,
   setAccountCookie,
@@ -17,7 +16,7 @@ import {
 } from '../services/accountsStore.js'
 import { dedupeInFlight, withKeyLock } from '../services/taskGuards.js'
 import { runPool as runPoolUtil } from '../services/runPool.js'
-import { hasValidAdminSessionToken } from '../services/adminAuthStore.js'
+import { isAdminRequest } from '../services/serviceLoginGuard.js'
 
 type WorkerTaskResult = {
   id: string
@@ -41,42 +40,6 @@ type WorkerBatchResp = {
 }
 
 const router = Router()
-
-function parseCookieHeader(header?: string): Record<string, string> {
-  if (!header) return {}
-  const out: Record<string, string> = {}
-  const parts = header.split(';')
-  for (const part of parts) {
-    const idx = part.indexOf('=')
-    if (idx <= 0) continue
-    const key = part.slice(0, idx).trim()
-    const value = part.slice(idx + 1).trim()
-    if (!key) continue
-    out[key] = value
-  }
-  return out
-}
-
-function isLocalRequest(req: Request): boolean {
-  const ip = req.ip || ''
-  if (ip === '127.0.0.1' || ip === '::1') return true
-  if (ip.startsWith('::ffff:127.0.0.1')) return true
-  const host = String(req.hostname || '').toLowerCase()
-  if (host === 'localhost') return true
-  return false
-}
-
-function isAdminRequest(req: Request): boolean {
-  if (hasValidAdminSessionToken(req)) return true
-  const adminKey = process.env.ADMIN_KEY?.trim()
-  if (!adminKey) return isLocalRequest(req)
-  const header = req.header('x-admin-key')
-  if (header && header.trim() === adminKey) return true
-  const cookies = parseCookieHeader(req.header('cookie'))
-  const cookieValue = cookies.admin_key
-  if (cookieValue && cookieValue.trim() === adminKey) return true
-  return false
-}
 
 function parseIds(input: unknown): string[] | undefined {
   if (!Array.isArray(input)) return undefined
@@ -208,15 +171,11 @@ router.post(
             rec.newHomeUrl,
           )
           if (!r.ok || !r.cookie) {
-            await clearAccountCookie({
-              id: rec.id,
-              reason: r.message || 'Cookie 已失效',
-            })
             return {
               id: rec.id,
               ok: false,
               message: r.message || 'Cookie 已失效',
-              errorCode: 'COOKIE_INVALID_CLEARED',
+              errorCode: r.errorCode ?? 'HOME_CHECK_FAILED',
               status: r.status,
             }
           }
@@ -392,15 +351,11 @@ router.post(
               ),
             )
             if (!refreshed.ok || !refreshed.cookie) {
-              await clearAccountCookie({
-                id: rec.id,
-                reason: refreshed.message || 'Cookie 已失效',
-              })
               return {
                 id: rec.id,
                 ok: false,
                 message: refreshed.message || 'Cookie 已失效',
-                errorCode: 'COOKIE_INVALID_CLEARED',
+                errorCode: refreshed.errorCode ?? 'HOME_CHECK_FAILED',
                 status: refreshed.status,
               }
             }

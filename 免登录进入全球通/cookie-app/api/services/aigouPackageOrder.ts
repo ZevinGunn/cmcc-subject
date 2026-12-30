@@ -1,3 +1,4 @@
+import { asRecord, resultCode, resultMessage, text, tryParseJson, type JsonRecord } from './aigouResponse.js'
 import crypto from 'node:crypto'
 import { cocAuroraEncrypt, createCocAuroraContext } from './cmccBenefitOrderCrypto.js'
 import { httpsRequestText } from './cmccHttp.js'
@@ -11,36 +12,14 @@ const ENCRYPTION_VERSION = '1486234121417629696'
 const DEFAULT_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36'
 
-type JsonRecord = Record<string, unknown>
-
-function asRecord(value: unknown): JsonRecord | undefined {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value as JsonRecord : undefined
-}
-
-function text(value: unknown): string {
-  return value === undefined || value === null ? '' : String(value).trim()
-}
-
-function resultCode(payload?: JsonRecord): string {
-  return text(payload?.resultCode ?? payload?.code)
-}
-
-function resultMessage(payload: JsonRecord | undefined, fallback: string): string {
-  return text(payload?.msg ?? payload?.message ?? payload?.resultMsg) || fallback
-}
-
 function parseJson(value: string): JsonRecord {
   const candidates = [String(value || '').trim()]
   if (/^[A-Za-z0-9+/]+={0,2}$/.test(candidates[0]) && candidates[0].length % 4 === 0) {
     candidates.push(Buffer.from(candidates[0], 'base64').toString('utf8'))
   }
   for (const candidate of candidates) {
-    try {
-      const record = asRecord(JSON.parse(candidate) as unknown)
-      if (record) return record
-    } catch {
-      // Try the decoded response next.
-    }
+    const record = tryParseJson(candidate)
+    if (record) return record
   }
   throw new AigouOrderError('COC 套餐接口返回了无法解析的响应', 'INVALID_UPSTREAM_RESPONSE', 502)
 }

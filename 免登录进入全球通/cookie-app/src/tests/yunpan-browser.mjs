@@ -49,16 +49,23 @@ try {
         await route.fulfill({ json: { ok: true, data: { ssoUrl: `https://${host}/#/?token=mock-only-ticket` } } })
       } else throw new Error('Unexpected API: ' + url.pathname)
     })
-    for (const state of ['valid', 'invalid', 'unchecked']) {
+    for (const state of ['valid', 'invalid', 'unchecked', 'cmcc']) {
       await page.goto(base + '/__yunpan-test?credentials=' + state)
-      const dialog = page.getByRole('dialog', { name: '138****0000' })
+      const dialog = page.getByRole('dialog').filter({ hasText: '138****0000' })
       await dialog.waitFor()
       const channels = dialog.locator('section').filter({ hasText: '各渠道 CK 管理' })
       const text = await channels.innerText()
-      assert.ok(text.indexOf('云盘 CK（主凭据）') < text.indexOf('10086 CK'))
-      assert.ok(text.includes(state === 'valid' ? '有效' : state === 'invalid' ? '失效' : '待验证'))
+      if (state === 'cmcc') {
+        assert.ok(text.includes('10086 CK（主凭据）'))
+        assert.ok(!(await dialog.innerText()).includes('没有可用的校验时间'))
+        assert.ok(!text.includes('云盘 CK（主凭据）'))
+        assert.ok(text.includes('上次验证成功'))
+      } else {
+        assert.ok(text.includes('云盘 CK（主凭据）'))
+        assert.ok(text.includes(state === 'valid' ? '有效' : state === 'invalid' ? '失效' : '待验证'))
+      }
       assert.ok(text.includes('周三活动 CK'))
-      await page.screenshot({ path: `${output}/${width}-credentials-${state}.png`, fullPage: true })
+      await page.screenshot({ path: `${output}/${width}-credentials-${state}.png`, animations: 'disabled', fullPage: true })
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
       await dialog.getByRole('button', { name: 'CK 维护', exact: true }).click()
       assert.equal(await page.getByRole('status').innerText(), 'ck_maintenance:mock-account')

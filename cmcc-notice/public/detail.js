@@ -19,15 +19,6 @@ function decodeParam(value) {
   }
 }
 
-async function fetchText(url) {
-  const res = await fetch(url);
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || "请求失败");
-  }
-  return res.text();
-}
-
 function injectHead(html, baseUrl) {
   const baseTag = `<base href="${baseUrl}">`;
   const viewportTag =
@@ -190,7 +181,7 @@ async function loadDetail() {
   detailDownloadEl.href = url;
   const proxyUrl = `/api/detail?url=${encodeURIComponent(url)}`;
   try {
-    const html = await fetchText(proxyUrl);
+    const html = await noticeApi.text(proxyUrl);
     const withHead = injectHead(html, url);
     detailFrameEl.srcdoc = withHead;
   } catch (err) {

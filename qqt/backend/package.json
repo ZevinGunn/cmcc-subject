@@ -7,7 +7,7 @@
     "dev": "node --watch src/index.js",
     "start": "NODE_ENV=production node src/index.js",
     "build": "echo \"backend has no build step\"",
-    "lint": "echo \"No lint configured\""
+    "lint": "node --test test/syntax.test.cjs"
   },
   "dependencies": {
     "cookie": "^0.6.0",

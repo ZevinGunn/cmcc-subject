@@ -1,6 +1,8 @@
+import type { TracedApiResponse as ApiResp } from '../../shared/apiResponse.js'
 import crypto from 'node:crypto'
 import { Router, type Request, type Response } from 'express'
-import { getAccountById } from '../services/accountsStore.js'
+import { fail } from './routeError.js'
+import { canUseBroadbandAccount, orderAccess, type AccountAccess } from './accountAccess.js'
 import {
   assertBroadbandOrderSessionAccess,
   BroadbandOrderError,
@@ -23,20 +25,8 @@ import {
   updateBroadbandProductConfig,
   validateBroadbandConfig,
 } from '../services/broadbandOrderConfigs.js'
-import { isAdminRequest } from '../services/serviceLoginGuard.js'
-import { findCurrentUser, listUserAccountSummaries } from '../services/userAuthStore.js'
 
 const router = Router()
-
-type ApiResp<T> =
-  | { ok: true; data: T; requestId: string }
-  | { ok: false; message: string; errorCode: string; requestId: string }
-
-type Access = { ownerKey: string; isAdmin: boolean; userId?: string }
-
-function fail(res: Response, status: number, message: string, requestId: string, errorCode: string): void {
-  res.status(status).json({ ok: false, message, errorCode, requestId })
-}
 
 function handleError(res: Response, error: unknown, requestId: string): void {
   if (error instanceof BroadbandOrderError) {
@@ -48,37 +38,17 @@ function handleError(res: Response, error: unknown, requestId: string): void {
   fail(res, invalid ? 400 : 500, invalid ? message : '服务端异常', requestId, invalid ? 'BROADBAND_CONFIG_INVALID' : 'SERVER_ERROR')
 }
 
-async function resolveAccess(req: Request, res: Response, requestId: string): Promise<Access | null> {
-  if (isAdminRequest(req)) return { ownerKey: 'admin', isAdmin: true }
-  const user = await findCurrentUser(req)
-  if (!user) {
-    fail(res, 401, '请先登录账号中心', requestId, 'UNAUTHENTICATED')
-    return null
-  }
-  if (!user.permissions.businessOrder) {
-    fail(res, 403, '当前用户未开启业务订购权限', requestId, 'BUSINESS_ORDER_FORBIDDEN')
-    return null
-  }
-  return { ownerKey: `user:${user.id}`, isAdmin: false, userId: user.id }
-}
-
-async function requireSession(req: Request, res: Response, requestId: string): Promise<Access | null> {
-  const access = await resolveAccess(req, res, requestId)
+async function requireSession(req: Request, res: Response, requestId: string): Promise<AccountAccess | null> {
+  const access = await orderAccess.resolve(req, res, requestId)
   if (!access) return null
   assertBroadbandOrderSessionAccess(String(req.params.id || ''), access.ownerKey)
   return access
 }
 
-async function canUseAccount(access: Access, accountId: string): Promise<boolean> {
-  if (access.isAdmin) return Boolean(await getAccountById(accountId))
-  const accounts = await listUserAccountSummaries(String(access.userId))
-  return accounts.some((account) => account.id === accountId)
-}
-
 router.get('/configs', async (req: Request, res: Response<ApiResp<unknown>>) => {
   const requestId = crypto.randomUUID()
   try {
-    const access = await resolveAccess(req, res, requestId)
+    const access = await orderAccess.resolve(req, res, requestId)
     if (!access) return
     res.json({ ok: true, data: { configs: await listBroadbandProductConfigs(), canManage: access.isAdmin }, requestId })
   } catch (error) {
@@ -89,7 +59,7 @@ router.get('/configs', async (req: Request, res: Response<ApiResp<unknown>>) => 
 router.post('/configs', async (req: Request, res: Response<ApiResp<unknown>>) => {
   const requestId = crypto.randomUUID()
   try {
-    const access = await resolveAccess(req, res, requestId)
+    const access = await orderAccess.resolve(req, res, requestId)
     if (!access) return
     if (!access.isAdmin) return fail(res, 403, '仅管理员可以新增宽带产品配置', requestId, 'ADMIN_REQUIRED')
     const config = await createBroadbandProductConfig(validateBroadbandConfig(req.body))
@@ -102,7 +72,7 @@ router.post('/configs', async (req: Request, res: Response<ApiResp<unknown>>) =>
 router.put('/configs/:configId', async (req: Request, res: Response<ApiResp<unknown>>) => {
   const requestId = crypto.randomUUID()
   try {
-    const access = await resolveAccess(req, res, requestId)
+    const access = await orderAccess.resolve(req, res, requestId)
     if (!access) return
     if (!access.isAdmin) return fail(res, 403, '仅管理员可以编辑宽带产品配置', requestId, 'ADMIN_REQUIRED')
     const id = String(req.params.configId || '')
@@ -118,12 +88,12 @@ router.put('/configs/:configId', async (req: Request, res: Response<ApiResp<unkn
 router.post('/sessions', async (req: Request, res: Response<ApiResp<unknown>>) => {
   const requestId = crypto.randomUUID()
   try {
-    const access = await resolveAccess(req, res, requestId)
+    const access = await orderAccess.resolve(req, res, requestId)
     if (!access) return
     const accountId = String(req.body?.accountId || '').trim()
     const flowType = String(req.body?.flowType || '')
     if (!accountId) return fail(res, 400, '请选择办理账号', requestId, 'ACCOUNT_REQUIRED')
-    if (!(await canUseAccount(access, accountId))) return fail(res, 403, '只能使用当前用户关联账号', requestId, 'ACCOUNT_FORBIDDEN')
+    if (!(await canUseBroadbandAccount(access, accountId))) return fail(res, 403, '只能使用当前用户关联账号', requestId, 'ACCOUNT_FORBIDDEN')
     if (!['install', 'renewal'].includes(flowType)) return fail(res, 400, '宽带业务类型不正确', requestId, 'BROADBAND_FLOW_INVALID')
     const session = await createBroadbandOrderSession({
       ownerKey: access.ownerKey,

@@ -1,5 +1,5 @@
 import { PrismaClient } from '@prisma/client'
-import { getCredentialsDatabaseUrl } from './runtimeConfig.js'
+import { getCredentialsDatabaseUrl, withPrismaConnectionLimit } from './runtimeConfig.js'
 
 let credentialsPrisma: PrismaClient | null = null
 let schemaReady: Promise<void> | null = null
@@ -7,7 +7,7 @@ let schemaReady: Promise<void> | null = null
 export function getCredentialsPrisma(): PrismaClient {
   if (!credentialsPrisma) {
     credentialsPrisma = new PrismaClient({
-      datasourceUrl: getCredentialsDatabaseUrl(),
+      datasourceUrl: withPrismaConnectionLimit(getCredentialsDatabaseUrl()),
       log:
         process.env.PRISMA_LOG?.trim() === '1'
           ? ['query', 'warn', 'error']

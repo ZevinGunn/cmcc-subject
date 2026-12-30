@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { PUZZLE_ROUNDS, ordinaryReady, planPuzzleTarget, puzzleCount, type PuzzleSnapshot } from '../../shared/wedPuzzlePlanner.js'
+import { PUZZLE_ROUNDS, ordinaryReady, planPuzzleTarget, puzzleCount } from '../../shared/wedPuzzlePlanner.js'
 import { parseWedGiftToken, parseWedReceiveToken, type WedRechargePictureInfo } from '../services/wedRecharge.js'
-import { executePuzzleJob, publicPuzzleJob, type PuzzleJob, type PuzzleTransport } from '../services/wedPuzzleJobs.js'
+import { executePuzzleJob, publicPuzzleJob, type InternalPuzzleSnapshot, type PuzzleJob, type PuzzleTransport } from '../services/wedPuzzleJobs.js'
 import { validatePuzzleInput } from '../routes/wedPuzzle.js'
 
 let cases = 0
@@ -13,7 +13,7 @@ function info(round: number, ordinary: number, rare = 0): WedRechargePictureInfo
   for (const c of PUZZLE_ROUNDS) pictureList[c.round] = Object.fromEntries(Array.from({ length: c.size }, (_, i) => [`dp${c.round}_${i}`, String(c.round < round ? 1 : c.round === round ? i === c.rare ? rare : ordinary : 0)]))
   return { activeIndex: round, drawTimes: '3', pictureList, r6DrawStatus: 1, r5DrawStatus: 1, r4DrawStatus: 1, r6Status: 1, r5Status: 1, r4Status: 1, raw: {} }
 }
-function row(id: string, value: WedRechargePictureInfo): PuzzleSnapshot { return { id, label: id, info: value, updatedAt: new Date().toISOString() } }
+function row(id: string, value: WedRechargePictureInfo): InternalPuzzleSnapshot { return { id, label: id, info: value, updatedAt: new Date().toISOString() } }
 function job(round = 1): PuzzleJob { return { id: 'test', owner: 'admin', status: 'queued', createdAt: new Date().toISOString(), logs: [], pool: [], completedTargets: [], input: { mode: 'auto', accountIds: ['donor', 'target'], targetIds: ['target'], maxRound: round, redeem: false } } }
 function simulator(values: Record<string, WedRechargePictureInfo>) {
   const calls: string[] = [], tokens = new Map<string, { from: string; piece: string; received: boolean }>()

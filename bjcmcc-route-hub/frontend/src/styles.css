@@ -24,9 +24,19 @@
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
 body { margin: 0; min-width: 320px; min-height: 100vh; background: var(--bg); color: var(--text); }
-button, input { font: inherit; }
+button, input, select { font: inherit; }
 button { letter-spacing: 0; }
-button:focus-visible, input:focus-visible { outline: 3px solid rgba(20, 119, 95, 0.22); outline-offset: 2px; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid rgba(20, 119, 95, 0.22); outline-offset: 2px; }
+
+.category-select { max-width: 100%; min-height: 38px; padding: 5px 8px; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; }
+.parameter-dialog { width: min(420px, calc(100% - 28px)); max-height: calc(100dvh - 40px); padding: 24px; border: 0; border-radius: 12px; color: var(--text); background: var(--surface); box-shadow: var(--shadow); }
+.parameter-dialog::backdrop { background: rgba(15, 25, 30, 0.45); }
+.parameter-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.parameter-heading h2 { margin: 0; font-size: 19px; }
+.parameter-dialog p { color: var(--muted); overflow-wrap: anywhere; }
+.parameter-dialog label { display: grid; gap: 6px; margin: 16px 0; }
+.parameter-dialog input { width: 100%; min-width: 0; min-height: 44px; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 6px; font-size: 16px; }
+.parameter-dialog .open-button { width: 100%; margin-top: 8px; }
 
 .app-shell { min-height: 100vh; }
 .app-header { background: #172126; color: #fff; }
@@ -73,7 +83,8 @@ button:focus-visible, input:focus-visible { outline: 3px solid rgba(20, 119, 95,
 .segments button span { min-width: 23px; padding: 2px 5px; border-radius: 10px; color: #718189; background: #edf1f3; font-size: 11px; }
 .segments button.active { color: #fff; background: var(--brand); }
 .segments button.active span { color: var(--brand-dark); background: #fff; }
-.toolbar-meta { display: flex; align-items: center; gap: 14px; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.toolbar-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.toolbar { flex-wrap: wrap; }
 .text-button { display: inline-flex; align-items: center; gap: 4px; padding: 6px; border: 0; color: var(--brand); background: transparent; cursor: pointer; }
 .rotated { transform: rotate(180deg); }
 .text-button svg, .group-heading svg { transition: transform 160ms ease; }
@@ -195,7 +206,8 @@ button:focus-visible, input:focus-visible { outline: 3px solid rgba(20, 119, 95,
   .wechat-button { width: 42px; padding: 0; }
   .wechat-button span { display: none; }
   .catalog-nav-inner { min-height: 56px; }
-  .catalog-nav button { min-width: 0; flex: 1; padding: 0 8px; }
+  .catalog-nav button { min-width: 0; flex: 1; grid-template-columns: auto auto; gap: 5px; padding: 0 6px; font-size: 14px; white-space: nowrap; }
+  .catalog-nav button strong { display: none; }
   .search-inner { min-height: 74px; grid-template-columns: minmax(0, 1fr) 44px; }
   .search-box { height: 48px; grid-template-columns: auto minmax(0, 1fr) auto; padding-left: 12px; }
   .search-box input { font-size: 15px; }
@@ -204,7 +216,9 @@ button:focus-visible, input:focus-visible { outline: 3px solid rgba(20, 119, 95,
   .locate-button:not(:focus) { font-size: 0; gap: 0; }
   .content { padding-top: 14px; }
   .segments button { padding: 0 9px; }
-  .toolbar-meta { padding: 0 2px; }
+  .shanxi-segments button { display: flex; flex: 1 0 auto; justify-content: center; gap: 0; padding: 0 7px; font-size: 13px; white-space: nowrap; }
+  .shanxi-segments button span { display: none; }
+  .toolbar-meta { padding: 0 2px; flex-wrap: wrap; gap: 6px; font-size: 12px; white-space: normal; }
   .group-heading { min-height: 50px; padding: 0 12px; }
   .group-title { font-size: 15px; }
   .route-row { grid-template-columns: 30px minmax(0, 1fr); align-items: start; padding: 12px 10px; }

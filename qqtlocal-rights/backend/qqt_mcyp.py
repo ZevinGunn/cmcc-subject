@@ -18,6 +18,8 @@ CLAIM_URL = "https://qqt.cmicrwx.cn/2016tyjf/xhmqqthy/normal/initNormalNewQy?mcy
 XINGDONG_BRAND = "星动日"
 DAILY_XINGDONG_BRAND = "天天星动日"
 XINGDONG_CLAIM_URL = "https://qqt.cmicrwx.cn/2016tyjf/xhmqqthy/member/func/initQyStatus.do"
+XDR_SIGN_INFO_URL = "https://qqt.cmicrwx.cn/2016tyjf/xhmqqthy/sign/info"
+XDR_SIGN_ACCEPT_URL = "https://qqt.cmicrwx.cn/2016tyjf/xhmqqthy/sign/toaccept"
 XINGDONG_DAYS = {26, 27, 28}
 WED_RECHARGE_BRAND = "周三话费券"
 WED_RECHARGE_URL = "https://wx.10086.cn/hlwyxhdhub/api/wedrecharge/drawPrize"
@@ -384,6 +386,289 @@ def build_claim_payload(
 def get_claim_url(activity_type: str = "normal") -> str:
     return XINGDONG_CLAIM_URL if activity_type == "xingdong" else CLAIM_URL
 
+
+def _as_list(value: Any) -> List[Dict[str, Any]]:
+    if isinstance(value, list):
+        return [item for item in value if isinstance(item, dict)]
+    if isinstance(value, dict):
+        return [value]
+    return []
+
+
+def _status_is_one(value: Any) -> bool:
+    return str(value).strip() == "1"
+
+
+def _sign_dates_from_response(payload: Any) -> List[Dict[str, Any]]:
+    """Extract the official /sign/info signDates list across response variants."""
+    if not isinstance(payload, dict):
+        return []
+    data = payload.get("data")
+    if isinstance(data, dict):
+        sign_dates = data.get("signDates")
+    else:
+        sign_dates = payload.get("signDates")
+    return _as_list(sign_dates)
+
+
+def _pending_xdr_prizes(payload: Any) -> List[Dict[str, Any]]:
+    """Return real, unclaimed sign prizes in day order.
+
+    prizeId 9999 is the official placeholder for a non-winning draw and must
+    never be sent to /sign/toaccept.
+    """
+    pending: List[Dict[str, Any]] = []
+    seen = set()
+    for item in _sign_dates_from_response(payload):
+        try:
+            day_num = int(item.get("dayNum"))
+        except (TypeError, ValueError):
+            continue
+        prizes = item.get("newPrize")
+        if prizes is None:
+            prizes = item.get("prize")
+        for prize in _as_list(prizes):
+            status = prize.get("prizeStatus")
+            prize_id = prize.get("prizeId")
+            if str(status).strip() != "0":
+                continue
+            if str(prize_id).strip() in {"", "9999", "None", "null"}:
+                continue
+            try:
+                normalized_id = int(prize_id)
+            except (TypeError, ValueError):
+                normalized_id = str(prize_id).strip()
+            key = (day_num, str(normalized_id))
+            if key in seen:
+                continue
+            seen.add(key)
+            pending.append({
+                "dayNum": day_num,
+                "prizeId": normalized_id,
+                "prizeName": prize.get("prizeName") or prize.get("name") or "未知权益",
+                "kind": prize.get("kind"),
+            })
+    pending.sort(key=lambda item: (item["dayNum"], str(item["prizeId"])))
+    return pending
+
+
+def query_xdr_sign_info(session: requests.Session) -> Dict[str, Any]:
+    """Query official sign state, including prizes waiting for acceptance."""
+    try:
+        response = session.get(XDR_SIGN_INFO_URL, timeout=15)
+    except requests.RequestException as exc:
+        return {"ok": False, "message": f"Network error: {exc}", "pending": []}
+    try:
+        payload = response.json()
+    except ValueError:
+        return {
+            "ok": False,
+            "message": f"HTTP {response.status_code}: non-JSON response",
+            "pending": [],
+        }
+    if not _status_is_one(payload.get("status")):
+        return {
+            "ok": False,
+            "message": payload.get("msg") or payload.get("message") or f"HTTP {response.status_code}",
+            "payload": payload,
+            "pending": [],
+        }
+    return {"ok": True, "message": "", "payload": payload, "pending": _pending_xdr_prizes(payload)}
+
+
+def accept_xdr_sign_prize(
+    session: requests.Session,
+    day_num: int,
+    prize_id: Any,
+    ssp_id: Any = 66013,
+    is_virtual: bool = True,
+) -> Dict[str, Any]:
+    """Accept one official sign prize using the same JSON contract as xdrsignNew."""
+    request_data = {
+        "sspId": ssp_id,
+        "mark": True,
+        "dayNum": int(day_num),
+        "prizeId": prize_id,
+        "isVirtual": bool(is_virtual),
+    }
+    try:
+        response = session.post(
+            XDR_SIGN_ACCEPT_URL,
+            json=request_data,
+            headers={"Content-Type": "application/json"},
+            timeout=15,
+        )
+    except requests.RequestException as exc:
+        return {"ok": False, "message": f"Network error: {exc}", "request": request_data}
+    try:
+        payload = response.json()
+    except ValueError:
+        return {
+            "ok": False,
+            "message": f"HTTP {response.status_code}: non-JSON response",
+            "request": request_data,
+        }
+    return {
+        "ok": _status_is_one(payload.get("status")),
+        "message": payload.get("msg") or payload.get("message") or "",
+        "payload": payload,
+        "request": request_data,
+    }
+
+
+def reconcile_xdr_sign_prizes(
+    session: requests.Session,
+    log: Callable[[str], None] = print,
+    ssp_id: Any = 66013,
+) -> Dict[str, Any]:
+    """Find and serially accept pending sign prizes, then verify each result."""
+    initial = query_xdr_sign_info(session)
+    if not initial.get("ok"):
+        log(f"[{now()}] [{XINGDONG_BRAND}] 查询签到权益失败 => {initial.get('message', '未知错误')}")
+        return {"ok": False, "claimed": 0, "failed": 0, "pending": [], "message": initial.get("message", "")}
+    pending = initial.get("pending") or []
+    if not pending:
+        log(f"[{now()}] [{XINGDONG_BRAND}] 查询签到权益 => 暂无待领取权益")
+        return {"ok": True, "claimed": 0, "failed": 0, "pending": []}
+
+    claimed = 0
+    failed = 0
+    for prize in pending:
+        day_num = prize["dayNum"]
+        prize_id = prize["prizeId"]
+        label = f"第{day_num}天 {prize.get('prizeName') or prize_id}({prize_id})"
+        result = accept_xdr_sign_prize(
+            session,
+            day_num,
+            prize_id,
+            ssp_id=ssp_id,
+            is_virtual=prize.get("kind") != 1,
+        )
+        if not result.get("ok"):
+            failed += 1
+            log(f"[{now()}] [{XINGDONG_BRAND}] 权益补领失败 => {label}: {result.get('message', '未知错误')}")
+            continue
+        verified = query_xdr_sign_info(session)
+        if not verified.get("ok"):
+            failed += 1
+            log(f"[{now()}] [{XINGDONG_BRAND}] 权益补领后无法回查确认 => {label}: {verified.get('message', '未知错误')}")
+            continue
+        remaining = {(item["dayNum"], str(item["prizeId"])) for item in verified.get("pending", [])}
+        if (day_num, str(prize_id)) in remaining:
+            failed += 1
+            log(f"[{now()}] [{XINGDONG_BRAND}] 权益补领返回成功但回查仍未领取 => {label}")
+            continue
+        claimed += 1
+        log(f"[{now()}] [{XINGDONG_BRAND}] 权益补领并回查成功 => {label}")
+    return {"ok": failed == 0, "claimed": claimed, "failed": failed, "pending": pending}
+
+
+async def query_xdr_sign_info_async(session: aiohttp.ClientSession) -> Dict[str, Any]:
+    try:
+        async with session.get(XDR_SIGN_INFO_URL, timeout=15) as response:
+            try:
+                payload = await response.json(content_type=None)
+            except Exception:
+                return {
+                    "ok": False,
+                    "message": f"HTTP {response.status}: non-JSON response",
+                    "pending": [],
+                }
+    except Exception as exc:
+        return {"ok": False, "message": f"Network error: {exc}", "pending": []}
+    if not _status_is_one(payload.get("status")):
+        return {
+            "ok": False,
+            "message": payload.get("msg") or payload.get("message") or "获取签到信息失败",
+            "payload": payload,
+            "pending": [],
+        }
+    return {"ok": True, "message": "", "payload": payload, "pending": _pending_xdr_prizes(payload)}
+
+
+async def accept_xdr_sign_prize_async(
+    session: aiohttp.ClientSession,
+    day_num: int,
+    prize_id: Any,
+    ssp_id: Any = 66013,
+    is_virtual: bool = True,
+) -> Dict[str, Any]:
+    request_data = {
+        "sspId": ssp_id,
+        "mark": True,
+        "dayNum": int(day_num),
+        "prizeId": prize_id,
+        "isVirtual": bool(is_virtual),
+    }
+    try:
+        async with session.post(
+            XDR_SIGN_ACCEPT_URL,
+            json=request_data,
+            headers={"Content-Type": "application/json"},
+            timeout=15,
+        ) as response:
+            try:
+                payload = await response.json(content_type=None)
+            except Exception:
+                return {
+                    "ok": False,
+                    "message": f"HTTP {response.status}: non-JSON response",
+                    "request": request_data,
+                }
+    except Exception as exc:
+        return {"ok": False, "message": f"Network error: {exc}", "request": request_data}
+    return {
+        "ok": _status_is_one(payload.get("status")),
+        "message": payload.get("msg") or payload.get("message") or "",
+        "payload": payload,
+        "request": request_data,
+    }
+
+
+async def reconcile_xdr_sign_prizes_async(
+    session: aiohttp.ClientSession,
+    log: Callable[[str], None] = print,
+    ssp_id: Any = 66013,
+) -> Dict[str, Any]:
+    initial = await query_xdr_sign_info_async(session)
+    if not initial.get("ok"):
+        log(f"[{now()}] [{XINGDONG_BRAND}] 查询签到权益失败 => {initial.get('message', '未知错误')}")
+        return {"ok": False, "claimed": 0, "failed": 0, "pending": [], "message": initial.get("message", "")}
+    pending = initial.get("pending") or []
+    if not pending:
+        log(f"[{now()}] [{XINGDONG_BRAND}] 查询签到权益 => 暂无待领取权益")
+        return {"ok": True, "claimed": 0, "failed": 0, "pending": []}
+    claimed = 0
+    failed = 0
+    for prize in pending:
+        day_num = prize["dayNum"]
+        prize_id = prize["prizeId"]
+        label = f"第{day_num}天 {prize.get('prizeName') or prize_id}({prize_id})"
+        result = await accept_xdr_sign_prize_async(
+            session,
+            day_num,
+            prize_id,
+            ssp_id=ssp_id,
+            is_virtual=prize.get("kind") != 1,
+        )
+        if not result.get("ok"):
+            failed += 1
+            log(f"[{now()}] [{XINGDONG_BRAND}] 权益补领失败 => {label}: {result.get('message', '未知错误')}")
+            continue
+        verified = await query_xdr_sign_info_async(session)
+        if not verified.get("ok"):
+            failed += 1
+            log(f"[{now()}] [{XINGDONG_BRAND}] 权益补领后无法回查确认 => {label}: {verified.get('message', '未知错误')}")
+            continue
+        remaining = {(item["dayNum"], str(item["prizeId"])) for item in verified.get("pending", [])}
+        if (day_num, str(prize_id)) in remaining:
+            failed += 1
+            log(f"[{now()}] [{XINGDONG_BRAND}] 权益补领返回成功但回查仍未领取 => {label}")
+            continue
+        claimed += 1
+        log(f"[{now()}] [{XINGDONG_BRAND}] 权益补领并回查成功 => {label}")
+    return {"ok": failed == 0, "claimed": claimed, "failed": failed, "pending": pending}
+
 def claim_with_cookie(session: requests.Session, receive_phone: str, channel_code: str, is_random: str, source: str, product_id: str, activity_type: str = "normal") -> Dict[str, Any]:
     data = build_claim_payload(receive_phone, channel_code, is_random, source, product_id, activity_type)
     send_time = now()
@@ -495,6 +780,8 @@ def _process_one(idx: int,
     brand = get_activity_brand(activity_type)
     net_age = parse_net_age(info)
     if activity_type == "xingdong":
+        # 官方签到奖品领取独立于任务/常态权益接口；先补领历史待领取奖品。
+        reconcile_xdr_sign_prizes(session, log=log)
         reason = xingdong_skip_reason(net_age, xingdong_slot)
         if reason:
             log(f"[{now()}] [{brand}] 账号 {phone} {province} {level} 跳过 => {reason}")
@@ -516,6 +803,9 @@ def _process_one(idx: int,
     # 优化日志格式：一行展示所有关键信息
     net_age_text = f" 网龄 {net_age}" if activity_type == "xingdong" and net_age is not None else ""
     log(f"[{now()}] [{brand}] 账号 {phone} {province}{net_age_text} 请求发送 {send_time} 返回 {recv_time} RTT {rtt_text} 领取结果 => {status} {msg}")
+    if activity_type == "xingdong":
+        # 任务/权益请求完成后再次核对，覆盖本次执行刚产生的签到奖品。
+        reconcile_xdr_sign_prizes(session, log=log)
 
 async def _process_one_async(idx: int,
                              ck: str,
@@ -554,6 +844,7 @@ async def _process_one_async(idx: int,
         brand = get_activity_brand(activity_type)
         net_age = parse_net_age(info)
         if activity_type == "xingdong":
+            await reconcile_xdr_sign_prizes_async(session, log=log)
             reason = xingdong_skip_reason(net_age, xingdong_slot)
             if reason:
                 log(f"[{now()}] [{brand}] 账号 {phone} {province} {level} 跳过 => {reason}")
@@ -575,6 +866,8 @@ async def _process_one_async(idx: int,
         # 优化日志格式：一行展示所有关键信息
         net_age_text = f" 网龄 {net_age}" if activity_type == "xingdong" and net_age is not None else ""
         log(f"[{now()}] [{brand}] 账号 {phone} {province}{net_age_text} 请求发送 {send_time} 返回 {recv_time} RTT {rtt_text} 领取结果 => {status} {msg}")
+        if activity_type == "xingdong":
+            await reconcile_xdr_sign_prizes_async(session, log=log)
 
 def run_once(accounts: List[Dict[str, str]],
              run_mode: str = "concurrent",

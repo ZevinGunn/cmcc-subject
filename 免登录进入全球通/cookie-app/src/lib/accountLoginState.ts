@@ -1,4 +1,7 @@
+import { prefers10086 } from '../../shared/loginPreference'
+
 type LoginCredentials = {
+  cookieSource?: string
   hasCookie: boolean
   hasYunpanSession?: boolean
   yunpanSessionCheckedAt?: string
@@ -20,10 +23,10 @@ export function getAccountLoginState(account: LoginCredentials, now = Date.now()
     !account.disabledAt && (!Number.isFinite(expiry) || expiry > now))
   const loggedIn = !account.disabledAt && Boolean(hasCmcc || hasYunpan || account.qqtAccessToken)
   return {
-    hasCmcc, hasYunpan, loggedIn,
+    hasCmcc, hasYunpan, loggedIn, primary10086: prefers10086(account),
     yunpanOnly: hasYunpan && !hasCmcc,
     // 云盘登录没有已证实的固定期限；保留旧 CK 元数据但不借用它提示云盘过期。
-    primaryExpireAt: hasYunpan && (!hasCmcc || account.lastLoginMethod === 'yunpan')
+    primaryExpireAt: !prefers10086(account) && hasYunpan && (!hasCmcc || account.lastLoginMethod === 'yunpan')
       ? undefined : cmccExpireAt,
   }
 }

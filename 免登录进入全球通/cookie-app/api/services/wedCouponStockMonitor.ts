@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import dotenv from 'dotenv'
+import { managedNotificationService, sendManagedNotification } from './notificationBridge.js'
 import { getAccountById } from './accountsStore.js'
 import { withKeyLock } from './taskGuards.js'
 import { YunpanAuthenticationExpired } from './yunpan10086.js'
@@ -60,10 +61,12 @@ export function isWedStockMonitorDue(state: WedStockMonitorState, now: number): 
   const previous = Date.parse(state.lastAttemptAt)
   if (!Number.isFinite(previous)) throw new Error('周三库存监控运行时间格式异常')
   // Clock rollback must not pause the monitor indefinitely.
-  return now < previous || now - previous >= WED_STOCK_INTERVAL_MS
+  const configured = managedNotificationService('wed-stock')
+  return now < previous || now - previous >= (configured?.pollMinutes ? configured.pollMinutes * 60000 : WED_STOCK_INTERVAL_MS)
 }
 
 async function loadPushConfig(config: WedStockMonitorConfig) {
+  if (managedNotificationService('wed-stock')) return { token: '', channel: 'wechat' }
   // Reuse a file, not a copied token: token replacement takes effect next cycle.
   const env = config.pushplusEnvFile
     ? dotenv.parse(await fs.readFile(path.resolve(config.pushplusEnvFile), 'utf8'))
@@ -76,6 +79,7 @@ async function loadPushConfig(config: WedStockMonitorConfig) {
 }
 
 export async function sendWedStockPush(args: { token: string; channel: string; title: string; content: string }, request = fetch) {
+  if (request === fetch && await sendManagedNotification('wed-stock', { title: args.title, content: args.content })) return
   const res = await request('https://www.pushplus.plus/send', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...args, template: 'txt' }), signal: AbortSignal.timeout(15000),
@@ -146,6 +150,7 @@ export async function runWedCouponStockMonitorOnce(): Promise<void> {
   running = (async () => {
     const config = await loadWedStockMonitorConfig()
     if (!config) return
+    if (managedNotificationService('wed-stock')?.enabled === false) return
     const lockDir = `${statePath()}.lock`
     await fs.mkdir(path.dirname(lockDir), { recursive: true })
     try { await fs.mkdir(lockDir) } catch (error) {

@@ -29,6 +29,7 @@ export {
   getAccountById,
   setAccountCookie,
   setAccountCmccAppCookie,
+  setAccountCmccNativeAppCookie,
   setAccountAigouSession,
   setAccountCocPackageSession,
   setAccountWedRechargeCookie,

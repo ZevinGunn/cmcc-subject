@@ -1,11 +1,20 @@
-import { useEffect } from 'react'
+import MaintenanceTotals from '@/components/MaintenanceTotals'
+import { Drawer } from 'antd'
 import { AlertTriangle, CalendarClock, CheckCircle2, Clock3, Copy, Loader2, Square, X } from 'lucide-react'
 import V2StatusBadge from './V2StatusBadge'
 import { getTaskItemStatusDisplay, getTaskStatusDisplay, getTaskTypeLabel } from '../lib/accountHealth'
-import { formatBeijingDateTime } from '../lib/format'
+import { maskedAccount, taskElapsed, taskTime } from '../lib/taskReport'
+import TaskExport from './TaskExport'
 import type { V2BatchTask } from '../lib/types'
 
-export default function V2TaskDrawer({
+function receiptText(value: string) {
+  if (/https?:\/\/|(?:cookie|token|password|authorization|session|密钥)\s*["']?\s*[:=]|[a-zA-Z\d_-]{40}/i.test(value)) {
+    return '回执含技术参数，已隐藏'
+  }
+  return value.replace(/(1[3-9]\d)\d{4}(\d{4})/g, '$1****$2')
+}
+
+export function V2TaskDetails({
   task,
   cancelling,
   onClose,
@@ -20,20 +29,6 @@ export default function V2TaskDrawer({
   onCopyTokens: (task: V2BatchTask) => void
   copyingTokens?: boolean
 }) {
-  useEffect(() => {
-    if (!task) return undefined
-    const previous = document.body.style.overflow
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    document.body.style.overflow = 'hidden'
-    document.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.body.style.overflow = previous
-      document.removeEventListener('keydown', onKeyDown)
-    }
-  }, [onClose, task])
-
   if (!task) return null
   const status = getTaskStatusDisplay(task)
   const progress = task.totalCount > 0 ? task.completedCount / task.totalCount * 100 : 0
@@ -43,9 +38,7 @@ export default function V2TaskDrawer({
     ['refresh', 'refresh_and_sign', 'ck_maintenance'].includes(task.type)
 
   return (
-    <div className="fixed bottom-0 left-0 right-0 top-0 z-50">
-      <button type="button" aria-label="关闭任务详情" onClick={onClose} className="absolute bottom-0 left-0 right-0 top-0 bg-black/35" />
-      <aside role="dialog" aria-modal="true" aria-labelledby="v2-task-title" className="absolute bottom-0 right-0 top-0 flex w-full flex-col border-l border-zinc-200 bg-white shadow-2xl sm:max-w-[540px]">
+    <>
         <header className="flex shrink-0 items-start gap-3 border-b border-zinc-200 px-4 py-4 sm:px-5">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
@@ -65,30 +58,45 @@ export default function V2TaskDrawer({
               <div><span className="block text-xs text-zinc-500">成功</span><strong className="mt-1 block text-emerald-700">{task.successCount}</strong></div>
               <div><span className="block text-xs text-zinc-500">失败</span><strong className="mt-1 block text-rose-700">{task.failedCount}</strong></div>
               <div><span className="block text-xs text-zinc-500">跳过</span><strong className="mt-1 block text-zinc-800">{task.skippedCount}</strong></div>
-              <div><span className="block text-xs text-zinc-500">当前账号</span><strong className="mt-1 block truncate text-zinc-800">{task.currentLabel || '—'}</strong></div>
+              <div><span className="block text-xs text-zinc-500">当前账号</span><strong className="mt-1 block truncate text-zinc-800">{maskedAccount(task.currentLabel) || (task.currentLabel ? '已隐藏' : '—')}</strong></div>
             </div>
           </section>
 
           <section className="border-b border-zinc-200 py-4">
             <div className="grid grid-cols-2 gap-4 text-sm">
-              <div><span className="flex items-center gap-1 text-xs text-zinc-500"><CalendarClock className="h-3.5 w-3.5" />创建时间</span><strong className="mt-1 block font-medium text-zinc-900">{formatBeijingDateTime(task.createdAt)}</strong></div>
-              <div><span className="flex items-center gap-1 text-xs text-zinc-500"><Clock3 className="h-3.5 w-3.5" />开始时间</span><strong className="mt-1 block font-medium text-zinc-900">{formatBeijingDateTime(task.startedAt)}</strong></div>
+              <div><span className="flex items-center gap-1 text-xs text-zinc-500"><CalendarClock className="h-3.5 w-3.5" />创建时间（北京）</span><strong className="mt-1 block font-medium text-zinc-900">{taskTime(task.createdAt)}</strong></div>
+              <div><span className="flex items-center gap-1 text-xs text-zinc-500"><Clock3 className="h-3.5 w-3.5" />开始时间（北京）</span><strong className="mt-1 block font-medium text-zinc-900">{taskTime(task.startedAt)}</strong></div>
+              <div><span className="block text-xs text-zinc-500">结束时间（北京）</span><strong className="mt-1 block font-medium text-zinc-900">{taskTime(task.finishedAt)}</strong></div>
+              <div><span className="block text-xs text-zinc-500">执行耗时</span><strong className="mt-1 block font-medium text-zinc-900">{taskElapsed(task.startedAt, task.finishedAt)}</strong></div>
               <div><span className="block text-xs text-zinc-500">执行范围</span><strong className="mt-1 block font-medium text-zinc-900">{task.scopeType === 'selected_accounts' ? '选中账号' : task.scopeType === 'admin_all' ? '全部账号' : task.scopeType}</strong></div>
               <div><span className="block text-xs text-zinc-500">来源</span><strong className="mt-1 block font-medium text-zinc-900">{task.source === 'manual' ? '手动创建' : task.source}</strong></div>
             </div>
-            {task.message ? <div className="mt-4 border-l-4 border-amber-400 bg-amber-50 px-3 py-2 text-sm text-amber-900">{task.message}</div> : null}
+            {task.message ? <div className="mt-4 border-l-4 border-amber-400 bg-amber-50 px-3 py-2 text-sm text-amber-900">{receiptText(task.message)}</div> : null}
           </section>
 
           <section className="py-4">
-            <h3 className="text-sm font-semibold text-zinc-950">账号明细</h3>
+            {task.type === 'ck_maintenance' && <MaintenanceTotals items={task.items} />}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-zinc-950">账号明细</h3>
+              <TaskExport key={task.id} task={task} />
+            </div>
+            <p className="mt-2 text-xs text-zinc-500">状态反映任务执行情况，业务受理请核对回执。导出仅含尾号、执行状态和时间信息。</p>
             {task.items.length > 0 ? (
               <div className="mt-3 divide-y divide-zinc-100 border-y border-zinc-200">
-                {task.items.map((item) => {
+                {task.items.map((item, index) => {
                   const itemStatus = getTaskItemStatusDisplay(item.status, item.message)
                   return (
                     <div key={item.id} className="flex items-start gap-3 py-3">
                       {itemStatus.tone === 'success' ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" /> : itemStatus.tone === 'danger' ? <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" /> : <Clock3 className="mt-0.5 h-4 w-4 shrink-0 text-zinc-400" />}
-                      <div className="min-w-0 flex-1"><div className="truncate text-sm font-medium text-zinc-900">{item.accountLabel || item.accountId}</div>{item.message ? <p className="mt-1 whitespace-pre-wrap text-xs text-zinc-500">{item.message}</p> : null}</div>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm font-medium text-zinc-900">{maskedAccount(item.accountLabel) || '账号 ' + (index + 1)}</div>
+                        <p className="mt-1 break-words whitespace-pre-wrap text-xs text-zinc-500">{item.message ? receiptText(item.message) : '暂无业务回执'}</p>
+                        <div className="mt-1 text-xs tabular-nums text-zinc-500">
+                          <div>开始 {taskTime(item.startedAt)}</div>
+                          <div>结束 {taskTime(item.finishedAt)}</div>
+                          <div>耗时 {taskElapsed(item.startedAt, item.finishedAt)}</div>
+                        </div>
+                      </div>
                       <V2StatusBadge label={itemStatus.label} tone={itemStatus.tone} />
                     </div>
                   )
@@ -113,7 +121,11 @@ export default function V2TaskDrawer({
             )}
           </footer>
         ) : null}
-      </aside>
-    </div>
+    </>
   )
+}
+
+export default function V2TaskDrawer(props: Parameters<typeof V2TaskDetails>[0]) {
+  return <Drawer open={Boolean(props.task)} onClose={props.onClose} placement="right" size={540} closable={false} aria-label="任务详情"
+    styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' } }}><V2TaskDetails {...props} /></Drawer>
 }

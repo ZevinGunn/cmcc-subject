@@ -1,7 +1,7 @@
 import type { Request } from 'express'
 import { hasValidAdminSessionToken } from './adminAuthStore.js'
 
-function parseCookieHeaderValue(header?: string): Record<string, string> {
+export function parseCookieHeader(header?: string): Record<string, string> {
   if (!header) return {}
   const out: Record<string, string> = {}
   const parts = header.split(';')
@@ -24,10 +24,6 @@ function readBoolEnv(name: string, fallback: boolean): boolean {
   return fallback
 }
 
-export function parseCookieHeader(header?: string): Record<string, string> {
-  return parseCookieHeaderValue(header)
-}
-
 export function isLocalRequest(req: Request): boolean {
   const ip = req.ip || ''
   if (ip === '127.0.0.1' || ip === '::1') return true
@@ -43,7 +39,7 @@ export function isAdminRequest(req: Request): boolean {
   if (!adminKey) return isLocalRequest(req)
   const header = req.header('x-admin-key')
   if (header && header.trim() === adminKey) return true
-  const cookies = parseCookieHeaderValue(req.header('cookie'))
+  const cookies = parseCookieHeader(req.header('cookie'))
   const cookieValue = cookies.admin_key
   if (cookieValue && cookieValue.trim() === adminKey) return true
   return false

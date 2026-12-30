@@ -30,12 +30,6 @@ export type BroadbandPortalResult = {
   bodyBuffer?: Buffer
 }
 
-function randomPortalKey(): string {
-  const alphabet = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
-  const bytes = crypto.randomBytes(16)
-  return Array.from(bytes, (byte) => alphabet[byte % alphabet.length]).join('')
-}
-
 function aesEcbEncrypt(text: string, key: string): string {
   const cipher = crypto.createCipheriv('aes-128-ecb', Buffer.from(key, 'utf8'), null)
   return Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]).toString('base64')
@@ -198,6 +192,8 @@ export async function ensureBroadbandWaf(session: BroadbandPortalSession): Promi
 }
 
 export async function initBroadbandPortalKey(session: BroadbandPortalSession): Promise<void> {
+  session.portalKey = undefined
+  session.dataToken = undefined
   await ensureBroadbandWaf(session)
   const url = new URL('/nwt/portal-bff/api/keys/v1.0/get', PORTAL_ORIGIN)
   if (session.wafToken) url.searchParams.set('XEbtxIBt', session.wafToken)
@@ -211,20 +207,24 @@ export async function initBroadbandPortalKey(session: BroadbandPortalSession): P
   } catch {
     payload = response.bodyText
   }
-  const root = record(payload)
-  const decoded = decodeBootstrapPayload(valueAt(root, ['data', 'result']) ?? payload)
-  const serverKey = valueAt(decoded, ['publicKey', 'pubKey', 'key', 'data']) ?? decoded
-  const portalKey = randomPortalKey()
-  let dataToken = String(valueAt(root, ['token', 'dataToken']) || '')
-  if (serverKey) {
-    dataToken = crypto.publicEncrypt(
-      { key: String(serverKey).includes('BEGIN PUBLIC KEY') ? String(serverKey) : publicKeyPem(String(serverKey)), padding: crypto.constants.RSA_PKCS1_PADDING },
-      Buffer.from(portalKey, 'utf8'),
-    ).toString('base64')
-  }
-  session.portalKey = portalKey
-  session.dataToken = dataToken
+  Object.assign(session, portalKeyMaterial(payload))
   session.replayVersion = 0
+}
+
+function portalKeyMaterial(payload: unknown, decode = decodeBootstrapPayload): { portalKey: string; dataToken: string } {
+  const envelope = valueAt(payload, ['data', 'result']) ?? payload
+  const source = record(envelope) || record(decode(envelope))
+  const publicKey = decode(source?.publicKey)
+  const key = decode(source?.keyCipher)
+  if (typeof publicKey !== 'string' || typeof key !== 'string' || Buffer.byteLength(key) !== 16) {
+    throw new Error('PORTAL_KEY_INVALID: 门户未返回有效的 publicKey/keyCipher')
+  }
+  const serverKey = publicKey.replace(/^"|"$/g, '')
+  const dataToken = crypto.publicEncrypt(
+    { key: serverKey.includes('BEGIN PUBLIC KEY') ? serverKey : publicKeyPem(serverKey), padding: crypto.constants.RSA_PKCS1_PADDING },
+    Buffer.from(key, 'utf8'),
+  ).toString('base64')
+  return { portalKey: key, dataToken }
 }
 
 function appendWaf(path: string, token?: string): string {
@@ -302,6 +302,7 @@ export const __test__ = {
   aesEcbEncrypt,
   createBroadbandPortalSession,
   decodeBootstrapPayload,
+  portalKeyMaterial,
   queryString,
   readWafToken,
 }

@@ -8,7 +8,7 @@
 
 ## 使用
 
-双击 `启动晋速办.command`，或执行 `node scripts/start.mjs`。
+双击 `启动晋速办.command` 启动；双击 `停止晋速办.command` 停止。命令行也可执行 `bash scripts/start.sh`、`bash scripts/stop.sh`。
 
 1. 点击“验证码登录”，填写手机号，阅读服务协议与隐私政策后获取登录短信。
 2. 输入当次 6 位登录验证码。登录后在号码卡片中查看脱敏号码、登录状态与官方返回的归属地、号码状态、品牌、入网时间及主套餐等资料；未返回的字段不展示。
@@ -90,3 +90,11 @@
 - `npm run dev`：前端开发；后端设置 `DEV_ORIGIN=http://127.0.0.1:5173` 后另行启动。
 
 协议实现、证据和状态机见 `IMPLEMENTATION.md`。
+
+## 公网缓存目录权限恢复
+
+公网服务以 .public 目录所有者运行。旧缓存由 root 创建、后续改为普通用户运行时，历史浏览器会话可能出现 CACHE_UNAVAILABLE，新浏览器会话却正常。首页及静态资源不应依赖账号缓存初始化。
+
+先执行 python3 scripts/repair-cache-ownership.py 查看需要检查的目录数。管理员可执行 sudo /usr/bin/python3 scripts/repair-cache-ownership.py --apply，仅将 .public/users 下合法租户目录内 root 持有的缓存条目归还给 users 目录所有者。脚本拒绝符号链接、异常文件类型和其他用户拥有的条目，不读取缓存正文，不删除文件，不生成新密钥，也不调整权限位。
+
+目录归属恢复后刷新原页面即可重新加载原缓存，无需清除浏览器 Cookie。若仍提示缓存异常，应继续检查原密文及密钥，不能通过删除旧缓存隐藏问题。当前服务启动会检查运行用户与 .public 目录所有者一致，防止再次混用 root 启动。

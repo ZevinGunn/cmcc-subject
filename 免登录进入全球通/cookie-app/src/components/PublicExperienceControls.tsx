@@ -1,3 +1,4 @@
+import { requestAnnouncement } from '@/lib/announcementRequest'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -34,10 +35,6 @@ export type PublicAnnouncementData = {
   serverDay: string
 }
 
-type ApiResponse<T> =
-  | { ok: true; data: T; requestId: string }
-  | { ok: false; message: string; errorCode: string; requestId: string }
-
 const LEVEL_META: Record<AnnouncementLevel, { label: string; className: string }> = {
   strong: { label: '强提醒', className: 'bg-rose-50 text-rose-700 ring-rose-200' },
   medium: { label: '中提醒', className: 'bg-amber-50 text-amber-700 ring-amber-200' },
@@ -58,7 +55,7 @@ const GUIDE_STEPS = [
   {
     selector: '[data-onboarding="batch-actions"]',
     title: '批量执行常用任务',
-    description: '一键维护会检查并恢复登录态；一键签到和一键拼图可批量处理当前可用账号。',
+    description: '一键维护会检查并恢复登录态；一键签到可批量处理当前可用账号。',
   },
   {
     selector: '[data-onboarding="account-card"]',
@@ -95,20 +92,6 @@ function formatDate(value: string): string {
     minute: '2-digit',
     hour12: false,
   }).format(new Date(value))
-}
-
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
-    credentials: 'same-origin',
-    ...init,
-    headers: init?.body ? { 'Content-Type': 'application/json', ...init.headers } : init?.headers,
-  })
-  const payload = await response.json() as ApiResponse<T>
-  if (!payload.ok) {
-    const failure = payload as Extract<ApiResponse<T>, { ok: false }>
-    throw new Error(failure.message || '请求失败')
-  }
-  return payload.data
 }
 
 function RichAnnouncementContent({ html }: { html: string }) {
@@ -224,7 +207,7 @@ export default function PublicExperienceControls({
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const data = await request<PublicAnnouncementData>('/api/announcements/public')
+      const data = await requestAnnouncement<PublicAnnouncementData>('/api/announcements/public')
       setAnnouncements(data.announcements)
       setUnreadCount(data.unreadCount)
       setPopup(data.popupAnnouncement)
@@ -259,7 +242,7 @@ export default function PublicExperienceControls({
     setPopupRecorded(popup.id)
     setUnreadCount((count) => Math.max(0, count - (popup.readAt ? 0 : 1)))
     setAnnouncements((items) => items.map((item) => item.id === popup.id ? { ...item, readAt: item.readAt || new Date().toISOString() } : item))
-    void request<{ receipt: unknown }>(`/api/announcements/${popup.id}/shown`, { method: 'POST' }).catch((error) => {
+    void requestAnnouncement<{ receipt: unknown }>(`/api/announcements/${popup.id}/shown`, { method: 'POST' }).catch((error) => {
       onNotify('error', error instanceof Error ? error.message : '公告提醒状态保存失败')
     })
   }, [onNotify, popup, popupRecorded])
@@ -276,7 +259,7 @@ export default function PublicExperienceControls({
     setAnnouncements((items) => items.map((current) => current.id === item.id ? { ...current, readAt: now } : current))
     setUnreadCount((count) => Math.max(0, count - 1))
     try {
-      await request<{ receipt: unknown; unreadCount: number }>(`/api/announcements/${item.id}/read`, { method: 'POST' })
+      await requestAnnouncement<{ receipt: unknown; unreadCount: number }>(`/api/announcements/${item.id}/read`, { method: 'POST' })
     } catch (error) {
       setAnnouncements((items) => items.map((current) => current.id === item.id ? { ...current, readAt: undefined } : current))
       setUnreadCount((count) => count + 1)
@@ -297,7 +280,7 @@ export default function PublicExperienceControls({
     const current = popup
     closePopup()
     try {
-      await request<{ receipt: unknown }>(`/api/announcements/${current.id}/dismiss`, {
+      await requestAnnouncement<{ receipt: unknown }>(`/api/announcements/${current.id}/dismiss`, {
         method: 'POST',
         body: JSON.stringify({ scope }),
       })

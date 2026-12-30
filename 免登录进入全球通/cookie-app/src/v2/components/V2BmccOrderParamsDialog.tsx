@@ -1,3 +1,4 @@
+import { useDialogDismiss } from '@/hooks/useDialogDismiss'
 import { Eye, EyeOff, Loader2, Save, Settings2, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -7,6 +8,8 @@ import {
   type BmccActivityConfig,
 } from '../lib/bmccActivityOrderApi'
 import { BMCC_ACTIVITY_FIELDS } from '../lib/bmccActivityOrderFields'
+import V2TrafficDoublingFields from './V2TrafficDoublingFields'
+import { trafficParametersReady } from '../lib/bmccTrafficDoubling'
 
 type Props = {
   open: boolean
@@ -36,19 +39,7 @@ export default function V2BmccOrderParamsDialog({
     setShowCode(false)
   }, [code, config, open])
 
-  useEffect(() => {
-    if (!open) return
-    const previousOverflow = document.body.style.overflow
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !saving) onClose()
-    }
-    document.body.style.overflow = 'hidden'
-    document.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.body.style.overflow = previousOverflow
-      document.removeEventListener('keydown', onKeyDown)
-    }
-  }, [onClose, open, saving])
+  useDialogDismiss(onClose, { open, saving })
 
   useEffect(() => {
     if (draft.packageCode !== 'JFBXHY' && draftCode.length > 6) {
@@ -58,7 +49,7 @@ export default function V2BmccOrderParamsDialog({
 
   if (!open || typeof document === 'undefined') return null
   const supportsEightDigitCode = draft.packageCode === 'JFBXHY'
-  const ready = Boolean(
+  const ready = draft.packageCode === 'HCLLFF26' ? trafficParametersReady(draft) : Boolean(
     draft.activityName && draft.displayName && (draft.proType || draft.productShowCode)
       && draft.packageId && draft.packageCode && draft.pitemShowCode,
   )
@@ -119,7 +110,7 @@ export default function V2BmccOrderParamsDialog({
 
           <div className="pt-5">
             <h3 className="text-sm font-semibold text-zinc-950">订购请求配置</h3>
-            <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {config.packageCode === 'HCLLFF26' ? <div className="mt-3"><V2TrafficDoublingFields config={draft} onChange={setDraft} disabled={saving} /></div> : <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {BMCC_ACTIVITY_FIELDS.map((field) => (
                 <label key={field.key} className={cn('space-y-1', field.wide && 'sm:col-span-2')}>
                   <span className="text-xs text-zinc-600">{field.label}{field.required ? ' *' : ''}</span>
@@ -134,7 +125,7 @@ export default function V2BmccOrderParamsDialog({
                 <input type="checkbox" checked={draft.isQd2018 === true} onChange={(event) => setDraft((current) => ({ ...current, isQd2018: event.target.checked }))} />
                 <span>启用 isQd2018</span>
               </label>
-            </div>
+            </div>}
           </div>
         </div>
 

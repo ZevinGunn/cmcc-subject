@@ -82,3 +82,7 @@ test('通用业务不套用 5G-A 响应码；核查始终使用订单保存的�
 });
 
 test('内置配置重构后仍发送原始完整短信字段，无附加空 businessCode',async t=>{const {s,bridge}=setup(t);await s.sync();await s.sendSms();assert.deepEqual(bridge.calls.find(c=>c.method==='getSmsCodeSmsver').data,{channelId:'llwap0',busiType:'QQT5GA_SMS',busiName:'全球通5GA加速权益',prodDesc:'5GA加速权益',effDate:'立即生效',sendType:'2',actType:'',busiId:'',prcId:'BCAT5075',actId:'',meansId:''});});
+
+test('SIM认证轮询等待与成功后完成登录',async t=>{
+ const {s,bridge}=setup(t);let polls=0;bridge.requestSimAuth=async phone=>{bridge.simPhone=phone;return {retCode:'0000',data:{taskId:'task-1'}};};bridge.pollSimAuth=async()=>{polls++;if(polls===1)return {retCode:'1111'};return {retCode:'0000'};};bridge.authenticate=async()=>({retCode:'0000',data:{phone_no:'13900000000'}});await s.startSimLogin('13900000000',true);assert.equal(s.snapshot().simLogin.phone,'139****0000');assert.equal(s.simAttempt.taskId,'task-1');assert.equal((await s.pollSimLogin(s.simAttempt.id)).simLogin.phone,'139****0000');const done=await s.pollSimLogin(s.simAttempt.id);assert.equal(done.account.phone,'139****0000');assert.equal(done.simLogin,null);
+});

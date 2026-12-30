@@ -116,9 +116,7 @@ sudo /opt/homebrew/bin/nginx -s reload
 ## 验证
 
 ```bash
-npm test
-npm run check
-npm run build
+npm test  # 先执行类型检查与前端构建，再校验子路径资源和 API
 ```
 
 专项模拟覆盖门槛、保留最后一张、串行、恢复、幂等、类型分流和数据加密。真实短信、转赠、抽奖、领券不在自动化测试中调用；上游风控、活动开放状态与凭证有效性以实际接口为准。

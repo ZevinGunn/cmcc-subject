@@ -1,15 +1,13 @@
-import os
 import unittest
 
 from app.upstream import UpstreamClient
 
-
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tests.fixtures import mock_root
 
 
 class UpstreamMockTest(unittest.TestCase):
     def setUp(self):
-        self.client = UpstreamClient(ROOT, live=False)
+        self.client = UpstreamClient(mock_root(self.addCleanup), live=False)
 
     def test_kcard_mock_flow(self):
         home = self.client.kcard_home()

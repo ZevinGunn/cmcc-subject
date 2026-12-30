@@ -1,3 +1,4 @@
+import { prefers10086 } from '../../shared/loginPreference.js'
 import { cmccRefreshCookieByHome } from './cmcc10086.js'
 import {
   getAccountById,
@@ -10,6 +11,7 @@ import { collect10086CookieByQqtTicket, issueAccountQqtTicket, CMCC_HOME } from 
 
 export type CookieRecoveryResult = {
   ok: boolean
+  errorCode?: string
   cookie?: string
   cookieUpdated?: boolean
   recoveredByYunpan?: boolean
@@ -23,7 +25,7 @@ export function isYunpan10086ExchangeEnabled(): boolean {
 
 export function shouldRecover10086CookieByYunpan(rec: AccountRecord): boolean {
   // Historical name retained for shared callers; the new route is QQT → WX.
-  return !rec.disabledAt && Boolean(rec.yunpanSession || rec.qqtAccessToken)
+  return !rec.disabledAt && !prefers10086(rec) && Boolean(rec.yunpanSession || rec.qqtAccessToken)
 }
 
 const recoveryInFlight = new Map<string, Promise<CookieRecoveryResult>>()
@@ -130,14 +132,14 @@ export async function ensureUsable10086Cookie(args: {
       await touchAccountCookieCheckedAt({ id: args.rec.id })
       return { ok: true, cookie: refreshed.cookie, message: 'CK 校验通过' }
     }
-    if (shouldRecover10086CookieByYunpan(args.rec)) {
+    if (refreshed.status === 401 && shouldRecover10086CookieByYunpan(args.rec)) {
       return recover10086CookieByYunpan({
         rec: args.rec,
         reason: refreshed.message || 'Cookie 已失效',
         clearOnYunpanFailure: args.clearOnYunpanFailure,
       })
     }
-    return { ok: false, message: refreshed.message || '10086 CK 校验失败，请重新登录' }
+    return { ok: false, errorCode: refreshed.errorCode, message: refreshed.message || '10086 CK 校验失败，请重新登录' }
   }
 
   if (!shouldRecover10086CookieByYunpan(args.rec)) {

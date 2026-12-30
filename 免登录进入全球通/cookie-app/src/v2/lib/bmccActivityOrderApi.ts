@@ -14,6 +14,7 @@ export type BmccActivityConfig = {
   pitemShowName?: string
   pitemSendUrl?: string
   mtOtherParams?: string
+  trafficParameterSource?: 'manual'
   prodValue?: string
   isQd2018?: boolean
   activityUrl?: string
@@ -36,6 +37,8 @@ export type BmccActivityInfo = {
   alreadyOrdered?: boolean
   canAttempt: boolean
   message: string
+  readinessMessage?: string
+  response?: BmccJsonValue
   details: BmccJsonObject
 }
 
@@ -74,6 +77,10 @@ export type BmccActivityOrderSession = {
     productItemName?: string
     productItemDesc?: string
     busiTime?: string
+    message?: string
+    response?: BmccJsonValue
+    sendMessage?: string
+    sendResponse?: BmccJsonValue
   }
   activity?: BmccActivityInfo
   lastResult?: BmccActivityOrderResult

@@ -1,35 +1,23 @@
-import {
-  AlertTriangle,
-  ArrowRight,
-  CheckCircle2,
-  ChevronRight,
-  ClipboardList,
-  Cloud,
-  Cookie,
-  Clock3,
-  KeyRound,
-  RefreshCw,
-  SearchCheck,
-  Settings,
-  ShieldCheck,
-  Smartphone,
-  UsersRound,
-  type LucideIcon,
-} from 'lucide-react'
-import V2StatusBadge from '../components/V2StatusBadge'
+import { DailyActivities } from '../components/DailyActivities'
+import PanelMessage from '../components/PanelMessage'
+import type { TaskOverview } from '../lib/taskHistory'
+import type { V2Schedule } from '../lib/types'
+import { useMemo, useState } from 'react'
+import { Button, Checkbox, Empty, Input, Pagination, Select } from 'antd'
+import { ArrowRight, ChevronRight, CircleCheck, CircleAlert, ListChecks, Plus, Radio, Search, SlidersHorizontal, UsersRound } from 'lucide-react'
+import { usePanelRead } from '../lib/usePanelRead'
+import { readCounts } from '../lib/activityAvailability'
+import { useShortcuts } from '../components/PanelShortcuts'
 import { getTaskStatusDisplay, getTaskTypeLabel } from '../lib/accountHealth'
-import { formatPercent, formatRelativeTime } from '../lib/format'
-import type { V2Account, V2BatchTask } from '../lib/types'
+import { formatBeijingDateTime, formatRelativeTime } from '../lib/format'
+import type { V2Account, V2BatchTask, V2TaskType } from '../lib/types'
 
 type Props = {
-  accounts: V2Account[]
-  tasks: V2BatchTask[]
-  loading: boolean
-  error?: string
-  onRefresh: () => void
-  onNavigate: (path: string) => void
-  onOpenAccount: (account: V2Account) => void
-  onOpenTask: (task: V2BatchTask) => void
+  overview?:TaskOverview; schedules?:V2Schedule[];scheduleError?:string; scheduleLoading?:boolean
+  accounts: V2Account[]; tasks: V2BatchTask[]; loading: boolean; error?: string; taskLoading?: boolean; taskError?: string
+  onRefresh: () => void; onNavigate: (path: string) => void
+  onOpenAccount: (account: V2Account) => void; onOpenTask: (task: V2BatchTask) => void
+  onStartTask?: (type: V2TaskType, ids: string[]) => void; onAddAccount?: () => void
 }
 
 const ATTENTION_STATUSES = new Set([
@@ -57,24 +45,11 @@ type DashboardSummary = {
   todaySuccessfulItems: number
 }
 
-type DashboardMetric = {
-  label: string
-  value: number
-  note: string
-  icon: LucideIcon
-  iconClass: string
-  valueClass: string
-}
-
+const dayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' })
 function beijingDayKey(value: string | number | Date): string {
   const date = value instanceof Date ? value : new Date(value)
   if (Number.isNaN(date.getTime())) return ''
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(date)
+  return dayFormat.format(date)
 }
 
 export function buildDashboardSummary(
@@ -115,352 +90,141 @@ export function buildDashboardSummary(
   }
 }
 
-function coverageNote(count: number, total: number): string {
-  return `${formatPercent(total > 0 ? count / total * 100 : 0)} 覆盖率`
-}
+const PAGE_SIZE = 7
+const taskOptions = [
+  { value: 'ck_maintenance', label: '缓存维护' },
+  { value: 'query_info', label: '查询账号信息' },
+  { value: 'refresh_and_sign', label: '刷新并签到' },
+]
+type Filter = 'all' | 'healthy' | 'attention'
 
-function DashboardSkeleton() {
-  return (
-    <div className="mx-auto w-full max-w-[1500px] animate-pulse space-y-5" aria-label="正在加载运营数据">
-      <div className="flex items-start justify-between gap-4">
-        <div><div className="h-6 w-28 rounded bg-zinc-200" /><div className="mt-2 h-4 w-52 rounded bg-zinc-100" /></div>
-        <div className="h-9 w-24 rounded-md bg-zinc-200" />
+function DashboardAccounts({ accounts, loading, error, onNavigate, onOpenAccount, onStartTask, onAddAccount, summary }:
+  Omit<Props, 'tasks' | 'onRefresh' | 'onOpenTask'> & { summary: DashboardSummary }) {
+  const [selection, setSelection] = useState<string[]>([])
+  const [filter, setFilter] = useState<Filter>('all')
+  const [page, setPage] = useState(1)
+  const [query, setQuery] = useState('')
+  const [taskType, setTaskType] = useState<V2TaskType>('ck_maintenance')
+  const selected = new Set(selection)
+  const ids = summary.activeAccounts.filter(a => selected.has(a.id)).map(a => a.id)
+  const keyword = query.trim().toLowerCase()
+  const matches = accounts.filter(a => (filter === 'all' || (filter === 'healthy' ? a.health.status === 'healthy' : ATTENTION_STATUSES.has(a.health.status)))
+    && (!keyword || a.phoneMasked.includes(keyword) || a.label?.toLowerCase().includes(keyword)))
+  const selectable = matches.filter(a => a.health.status !== 'disabled').map(a => a.id)
+  const current = Math.min(page, Math.max(1, Math.ceil(matches.length / PAGE_SIZE)))
+  const hidden = ids.length - selectable.filter(id => selected.has(id)).length
+  return <section className="panel-surface desk-accounts" aria-busy={loading}>
+    <header className="desk-heading">
+      <h2>业务账号</h2>
+      <div className="desk-links">
+        <Button type="text" size="small" icon={<Plus size={15} />} onClick={() => onAddAccount ? onAddAccount() : onNavigate('/v2/accounts')}>添加账号</Button>
+        <button onClick={() => onNavigate('/v2/accounts')}>管理<ArrowRight size={14} /></button>
       </div>
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {Array.from({ length: 8 }, (_, item) => <div key={item} className="h-[106px] rounded-lg border border-zinc-200 bg-white p-4"><div className="h-9 w-9 rounded-md bg-zinc-100" /><div className="mt-3 h-4 w-20 rounded bg-zinc-200" /><div className="mt-2 h-3 w-24 rounded bg-zinc-100" /></div>)}
+    </header>
+    <div className="desk-filters">
+      <div role="group" aria-label="筛选业务账号">
+        {(['all','healthy','attention'] as const).map((key, i) =>
+          <button key={key} aria-pressed={filter === key} onClick={() => { setFilter(key); setPage(1) }}>{['全部', '健康', '待处理'][i]}</button>)}
       </div>
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.3fr)_minmax(320px,0.7fr)]">
-        <div className="h-[260px] border-y border-zinc-200 bg-white" />
-        <div className="h-[260px] border-y border-zinc-200 bg-white" />
-      </div>
-      <div className="grid gap-5 xl:grid-cols-3">
-        <div className="h-44 border-y border-zinc-200 bg-white" />
-        <div className="h-44 border-y border-zinc-200 bg-white" />
-        <div className="h-44 border-y border-zinc-200 bg-white" />
-      </div>
+      <Input aria-label="搜索业务账号" placeholder="号码或备注" prefix={<Search size={15} />} allowClear
+        value={query} onChange={e => { setQuery(e.target.value); setPage(1) }} />
     </div>
-  )
+    <div className="desk-batch">
+      <button onClick={() => setSelection(selectable)} disabled={!selectable.length}>{keyword || filter !== 'all' ? '选择筛选结果' : '选择全部'}</button>
+      {ids.length > 0 && <button onClick={() => setSelection([])}>清空</button>}
+      <Select aria-label="批量任务类型" value={taskType} onChange={setTaskType} options={taskOptions} />
+      <Button type="primary" disabled={loading || !!error || !ids.length || !onStartTask} onClick={() => onStartTask?.(taskType, ids)}>配置执行{!accounts.length && (loading || error) ? '' : ' (' + ids.length + ')'}</Button>
+    </div>
+    {hidden > 0 && <p className="desk-warning" role="status">已选范围含 {hidden} 个未显示的账号。<button onClick={() => setSelection(selectable.filter(id => selected.has(id)))}>仅保留筛选内已选账号</button></p>}
+    <div className="desk-account-row desk-thead"><span>账号 / 备注</span><span>登录状态</span><span>最后更新</span></div>
+    {matches.slice((current-1)*PAGE_SIZE, current*PAGE_SIZE).map(account => {
+      const disabled = account.health.status === 'disabled'
+      const label = account.label?.replace(/1\d{10}/g, phone => phone.slice(0,3) + '****' + phone.slice(-4))
+      return <div className="desk-account-row" key={account.id} data-selected={!disabled && selected.has(account.id)}>
+        <Checkbox aria-label={'选择 ' + account.phoneMasked} disabled={disabled} checked={!disabled && selected.has(account.id)}
+          onChange={e => setSelection(e.target.checked ? [...ids, account.id] : ids.filter(id => id !== account.id))} />
+        <button aria-label={'查看账号 ' + account.phoneMasked} onClick={() => onOpenAccount(account)}>
+          <span><strong>{account.phoneMasked}</strong>{label && label !== account.phoneMasked && <small>{label}</small>}</span>
+          <span className="desk-status" data-tone={account.health.tone}>{account.health.label}</span>
+          <time title={formatBeijingDateTime(account.updatedAt)}>{formatRelativeTime(account.updatedAt)}</time>
+          <ChevronRight size={15} />
+        </button>
+      </div>
+    })}
+    {!loading && !error && !matches.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={accounts.length ? '没有匹配的账号' : '尚未添加业务账号'} />}
+    <footer className="desk-footer">
+      <span>共 {!accounts.length && (loading || error) ? '—' : matches.length} 个</span>
+      <Pagination simple={{ readOnly: true }} size="small" hideOnSinglePage current={current} total={matches.length} onChange={setPage} pageSize={PAGE_SIZE} showSizeChanger={false} />
+    </footer>
+  </section>
 }
 
-export default function V2Dashboard({
-  accounts,
-  tasks,
-  loading,
-  error,
-  onRefresh,
-  onNavigate,
-  onOpenAccount,
-  onOpenTask,
-}: Props) {
-  const summary = buildDashboardSummary(accounts, tasks)
-  const {
-    activeAccounts,
-    healthy,
-    attention,
-    expiring,
-    needsLogin,
-    maintenance,
-    healthRate,
-    runningTasks,
-  } = summary
-  const otherAttention = attention.length - expiring.length - maintenance.length
-  const recentAccounts = [...accounts]
-    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
-    .slice(0, 5)
-  const runningCompletedItems = runningTasks.reduce((sum, task) => sum + task.completedCount, 0)
-  const metrics: DashboardMetric[] = [
-    {
-      label: '全部账号',
-      value: accounts.length,
-      note: `${activeAccounts.length} 个可执行 · ${summary.disabled} 个已失效`,
-      icon: UsersRound,
-      iconClass: 'border-sky-100 bg-sky-50 text-sky-700',
-      valueClass: 'text-zinc-950',
-    },
-    {
-      label: '健康账号',
-      value: healthy,
-      note: `健康率 ${formatPercent(healthRate)}`,
-      icon: ShieldCheck,
-      iconClass: 'border-emerald-100 bg-emerald-50 text-emerald-700',
-      valueClass: 'text-emerald-700',
-    },
-    {
-      label: '需要处理',
-      value: attention.length,
-      note: `${needsLogin.length} 个需重新登录`,
-      icon: AlertTriangle,
-      iconClass: 'border-amber-100 bg-amber-50 text-amber-700',
-      valueClass: attention.length > 0 ? 'text-amber-700' : 'text-zinc-950',
-    },
-    {
-      label: '运行中任务',
-      value: runningTasks.length,
-      note: `${runningCompletedItems} 个账号项已完成`,
-      icon: RefreshCw,
-      iconClass: 'border-violet-100 bg-violet-50 text-violet-700',
-      valueClass: 'text-violet-700',
-    },
-    {
-      label: '核心 CK 可用',
-      value: summary.coreReady,
-      note: coverageNote(summary.coreReady, activeAccounts.length),
-      icon: Cookie,
-      iconClass: 'border-cyan-100 bg-cyan-50 text-cyan-700',
-      valueClass: 'text-cyan-700',
-    },
-    {
-      label: '全球通授权',
-      value: summary.qqtReady,
-      note: coverageNote(summary.qqtReady, activeAccounts.length),
-      icon: KeyRound,
-      iconClass: 'border-indigo-100 bg-indigo-50 text-indigo-700',
-      valueClass: 'text-indigo-700',
-    },
-    {
-      label: '云盘会话',
-      value: summary.yunpanReady,
-      note: coverageNote(summary.yunpanReady, activeAccounts.length),
-      icon: Cloud,
-      iconClass: 'border-teal-100 bg-teal-50 text-teal-700',
-      valueClass: 'text-teal-700',
-    },
-    {
-      label: '今日成功账号项',
-      value: summary.todaySuccessfulItems,
-      note: `${summary.todayFinishedTasks} 个任务已结束`,
-      icon: CheckCircle2,
-      iconClass: 'border-rose-100 bg-rose-50 text-rose-700',
-      valueClass: 'text-rose-700',
-    },
+export default function V2Dashboard({ accounts, tasks, overview, schedules=[], scheduleError, scheduleLoading=false, loading, error, taskLoading = loading, taskError, onRefresh, onNavigate, onOpenAccount, onOpenTask, onStartTask, onAddAccount }: Props) {
+  const { data: shared, failed: sharedError } = usePanelRead(readCounts, { dependsOnAccounts: true, timeoutMs: 8000 })
+  const { shortcuts, openSearch } = useShortcuts()
+  const summary = useMemo(() => buildDashboardSummary(accounts, tasks), [accounts, tasks])
+  const unavailable = !accounts.length && (loading || !!error)
+  const tasksUnavailable = !overview
+  const failure = [...new Set([error, taskError].filter(Boolean))].join('。')
+  const metrics = [
+    { label: '业务账号', value: accounts.length, detail: '已停用 ' + summary.disabled + ' 个', icon: UsersRound, tone: 'blue', path: '/v2/accounts' },
+    { label: '业务账号健康', value: summary.healthy, detail: '全球通授权 ' + summary.qqtReady + ' 个', icon: CircleCheck, tone: 'green', path: '/v2/accounts?status=healthy' },
+    { label: '业务登录待处理', value: summary.attention.length, detail: '需重新登录 ' + summary.needsLogin.length + ' 个', icon: CircleAlert, tone: 'amber', path: '/v2/accounts?status=attention' },
+    { label: '运行中任务', value: overview?.runningCount, detail: '今日已结束 ' + overview?.todayFinishedTasks + ' 批', icon: Radio, tone: 'purple', path: '/v2/tasks?status=active' },
   ]
-
-  if (loading && accounts.length === 0) {
-    return <DashboardSkeleton />
-  }
-
-  return (
-    <div className="mx-auto w-full max-w-[1500px] space-y-5">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <h1 className="text-xl font-semibold text-zinc-950">工作台</h1>
-          <p className="mt-1 text-sm text-zinc-500">
-            {attention.length} 个账号需要处理 · {runningTasks.length} 个任务正在执行
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onRefresh}
-            className="inline-flex h-9 items-center gap-2 rounded-md border border-zinc-200 bg-white px-3 text-sm font-medium text-zinc-700 hover:bg-zinc-50">
-            <RefreshCw className="h-4 w-4" />
-            刷新
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('/v2/accounts?status=attention')}
-            className="inline-flex h-9 items-center gap-2 rounded-md bg-zinc-950 px-3 text-sm font-medium text-white hover:bg-zinc-800">
-            处理待办
-            <ArrowRight className="h-4 w-4" />
-          </button>
-        </div>
+  return <div className="desk">
+    <PanelMessage type="error" text={failure} />
+    {failure && <Button size="small" onClick={onRefresh} loading={loading || taskLoading}>重试</Button>}
+    <DailyActivities scheduleLoading={scheduleLoading} schedules={schedules} error={scheduleError}/>
+    <section className="desk-metrics" aria-label="账号与任务概况">
+      {metrics.map(({label,value,detail,icon: Icon,tone,path},i) => {
+        const missing = i === 3 ? tasksUnavailable : unavailable
+        return <button key={label} onClick={() => onNavigate(path)} data-tone={tone}>
+          <span className="desk-metric-icon"><Icon size={20} /></span>
+          <span>{label}<strong>{missing ? '—' : value}</strong></span>
+          <small>{missing ? (i === 3 ? taskLoading : loading) ? '—' : '数据暂不可用' : detail}</small>
+        </button>
+      })}
+    </section>
+    <div className="desk-grid" aria-label="账号与执行结果" role="region">
+      <div className="desk-tools">
+        <details className="panel-surface hub-details"><summary>业务账号与批量操作 · {unavailable?'—':accounts.length}</summary>
+          <DashboardAccounts {...{ accounts, summary, loading, error, onNavigate, onOpenAccount, onStartTask, onAddAccount }} />
+        </details>
+        <section className="panel-surface desk-favorites">
+          <header className="desk-heading"><h2>常用入口</h2><button onClick={openSearch}><SlidersHorizontal size={14} />自定义</button></header>
+          <div className="desk-shortcuts">
+            {shortcuts.map(entry => <button key={entry.href} data-panel-href={entry.href} onClick={() => onNavigate(entry.href)}>
+              <entry.icon size={19} strokeWidth={1.8}/>{entry.label.replace(' · 话费券','')}
+            </button>)}
+            {!shortcuts.length && <button onClick={openSearch}><Plus size={18} />添加常用入口</button>}
+          </div>
+        </section>
       </div>
-
-      {error ? (
-        <div className="flex items-start gap-2 border-l-4 border-rose-500 bg-rose-50 px-3 py-3 text-sm text-rose-800">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{error}</span>
-        </div>
-      ) : null}
-
-      <section className="grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="运营概览">
-        {metrics.map((metric) => {
-          const Icon = metric.icon
-          return (
-            <article
-              key={metric.label}
-              className="min-w-0 rounded-lg border border-zinc-200/90 bg-white p-3 shadow-[0_1px_2px_rgba(24,24,27,0.04)] sm:p-4">
-              <div className="flex min-w-0 items-start gap-2.5 sm:gap-3">
-                <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-md border sm:h-9 sm:w-9 ${metric.iconClass}`}>
-                  <Icon className="h-[18px] w-[18px]" strokeWidth={2} />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="min-h-8 text-xs font-medium leading-4 text-zinc-500 sm:min-h-0">{metric.label}</div>
-                  <div className={`mt-1 text-2xl font-semibold leading-none ${metric.valueClass}`}>{metric.value}</div>
-                  <div className="mt-2 text-[11px] leading-4 text-zinc-500">{metric.note}</div>
-                </div>
-              </div>
-            </article>
-          )
-        })}
-      </section>
-
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.3fr)_minmax(320px,0.7fr)]">
-        <section className="min-w-0 overflow-hidden rounded-lg border border-zinc-200 bg-white shadow-[0_1px_2px_rgba(24,24,27,0.03)]">
-          <div className="flex items-center justify-between gap-3 border-b border-zinc-200 px-4 py-3">
-            <div>
-              <h2 className="text-sm font-semibold text-zinc-950">今日待办</h2>
-              <p className="mt-0.5 text-xs text-zinc-500">按风险和到期时间排序</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('/v2/accounts?status=attention')}
-              className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:text-emerald-900">
-              全部账号 <ArrowRight className="h-3.5 w-3.5" />
+      <aside>
+        <section className="panel-surface" aria-busy={taskLoading}>
+          <header className="desk-heading"><h2>最近执行</h2><button onClick={() => onNavigate('/v2/tasks')}>全部记录<ArrowRight size={14} /></button></header>
+          <div className="desk-task-meta"><ListChecks size={16} />今日成功账号项 <b>{tasksUnavailable ? '—' : overview?.todaySuccessfulItems}</b></div>
+          {!taskLoading && !taskError && !tasks.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无执行记录" />}
+          {tasks.slice(0, 4).map(task => {
+            const status = getTaskStatusDisplay(task)
+            return <button key={task.id} className="desk-task" onClick={() => onOpenTask(task)}>
+              <strong>{getTaskTypeLabel(task.type)}</strong>
+              <span className="desk-status" data-tone={status.tone}>{status.label}</span>
+              <small>完成 {task.completedCount} / {task.totalCount} · 成功 {task.successCount}{task.failedCount > 0 && <em> · 失败 {task.failedCount}</em>}</small>
+              <time title={formatBeijingDateTime(task.updatedAt)}>{formatRelativeTime(task.updatedAt)}</time>
+              {!status.isTerminal && <progress value={task.completedCount} max={task.totalCount || 1} />}
             </button>
-          </div>
-          <div className="divide-y divide-zinc-100">
-            {[
-              { label: '需重新登录', accounts: needsLogin, tone: 'danger' as const, note: '核心登录凭据不可用' },
-              { label: '即将到期', accounts: expiring, tone: 'warning' as const, note: '登录窗口进入提醒期' },
-              { label: '需维护', accounts: maintenance, tone: 'warning' as const, note: '扩展凭据需要恢复' },
-            ].map((group) => (
-              <div key={group.label} className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <V2StatusBadge label={group.label} tone={group.tone} />
-                    <strong className="text-sm text-zinc-900">{group.accounts.length} 个账号</strong>
-                  </div>
-                  <p className="mt-1 text-xs text-zinc-500">{group.note}</p>
-                </div>
-                {group.accounts[0] ? (
-                  <button
-                    type="button"
-                    onClick={() => onOpenAccount(group.accounts[0])}
-                    className="inline-flex h-8 items-center justify-center rounded-md border border-zinc-200 px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50">
-                    查看首个账号
-                  </button>
-                ) : (
-                  <span className="inline-flex items-center gap-1 text-xs text-emerald-700">
-                    <CheckCircle2 className="h-3.5 w-3.5" /> 已清空
-                  </span>
-                )}
-              </div>
-            ))}
-          </div>
+          })}
         </section>
-
-        <section className="overflow-hidden rounded-lg border border-zinc-200 bg-white shadow-[0_1px_2px_rgba(24,24,27,0.03)]">
-          <div className="flex items-center justify-between gap-3 border-b border-zinc-200 px-4 py-3">
-            <div>
-              <h2 className="text-sm font-semibold text-zinc-950">执行中的任务</h2>
-              <p className="mt-0.5 text-xs text-zinc-500">离开页面后继续运行</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('/v2/tasks')}
-              className="text-xs font-medium text-emerald-700 hover:text-emerald-900">
-              任务中心
-            </button>
-          </div>
-          <div className="divide-y divide-zinc-100">
-            {runningTasks.length > 0 ? runningTasks.slice(0, 4).map((task) => {
-              const status = getTaskStatusDisplay(task)
-              const progress = task.totalCount > 0 ? (task.completedCount / task.totalCount) * 100 : 0
-              return (
-                <button
-                  key={task.id}
-                  type="button"
-                  onClick={() => onOpenTask(task)}
-                  className="block w-full px-4 py-3 text-left hover:bg-zinc-50">
-                  <div className="flex items-center justify-between gap-3">
-                    <strong className="truncate text-sm text-zinc-900">{getTaskTypeLabel(task.type)}</strong>
-                    <V2StatusBadge label={status.label} tone={status.tone} />
-                  </div>
-                  <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-zinc-100">
-                    <div className="h-full rounded-full bg-emerald-600" style={{ width: `${Math.max(2, progress)}%` }} />
-                  </div>
-                  <div className="mt-1.5 flex items-center justify-between text-xs text-zinc-500">
-                    <span>{task.completedCount} / {task.totalCount}</span>
-                    <span>{task.currentLabel || '准备执行'}</span>
-                  </div>
-                </button>
-              )
-            }) : (
-              <div className="px-4 py-8 text-center text-sm text-zinc-500">当前没有运行中的任务</div>
-            )}
-          </div>
+        <section className="panel-surface desk-authorizations">
+          <header className="desk-heading"><h2>账号接入</h2><button onClick={() => onNavigate('/v2/modules/accounts')}>账号中心<ArrowRight size={14} /></button></header>
+          <div>活动授权 {shared ? (shared.total?shared.available + ' / ' + shared.total + ' 可用':'未关联工作台') + (sharedError ? ' · 上次结果' : '')
+            : sharedError ? '暂不可用' : '—'}</div>
+          <div>核心 CK 已保存 {unavailable ? '—' : summary.coreReady} · 云盘已接入 {unavailable ? '—' : summary.yunpanReady}</div>
+          <button onClick={() => onNavigate('/v2/workspace/accounts')}>App 登录与 HAR 导入<ChevronRight size={15} /></button>
         </section>
-      </div>
-
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)_minmax(280px,0.75fr)]">
-        <section className="rounded-lg border border-zinc-200 bg-white p-4 shadow-[0_1px_2px_rgba(24,24,27,0.03)]">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <h2 className="text-sm font-semibold text-zinc-950">账号健康结构</h2>
-              <p className="mt-0.5 text-xs text-zinc-500">不包含已失效账号</p>
-            </div>
-            <span className="text-sm font-semibold text-zinc-900">{formatPercent(healthRate)}</span>
-          </div>
-          <div className="mt-5 flex h-3 overflow-hidden rounded-full bg-zinc-100" aria-label={`健康率 ${formatPercent(healthRate)}`}>
-            <span className="bg-emerald-600" style={{ width: `${healthRate}%` }} />
-            <span className="bg-amber-400" style={{ width: `${activeAccounts.length ? (expiring.length + maintenance.length) / activeAccounts.length * 100 : 0}%` }} />
-            <span className="bg-rose-500" style={{ width: `${activeAccounts.length ? otherAttention / activeAccounts.length * 100 : 0}%` }} />
-          </div>
-          <div className="mt-4 grid grid-cols-3 gap-2 text-xs">
-            <div><span className="block text-zinc-500">健康</span><strong className="mt-1 block text-zinc-900">{healthy}</strong></div>
-            <div><span className="block text-zinc-500">需关注</span><strong className="mt-1 block text-zinc-900">{expiring.length + maintenance.length}</strong></div>
-            <div><span className="block text-zinc-500">其他待处理</span><strong className="mt-1 block text-zinc-900">{otherAttention}</strong></div>
-          </div>
-        </section>
-
-        <section className="overflow-hidden rounded-lg border border-zinc-200 bg-white shadow-[0_1px_2px_rgba(24,24,27,0.03)]">
-          <div className="border-b border-zinc-200 px-4 py-3">
-            <h2 className="text-sm font-semibold text-zinc-950">最近更新</h2>
-          </div>
-          <div className="divide-y divide-zinc-100">
-            {recentAccounts.length > 0 ? recentAccounts.map((account) => (
-              <button
-                key={account.id}
-                type="button"
-                onClick={() => onOpenAccount(account)}
-                className="flex w-full items-center gap-3 px-4 py-2.5 text-left hover:bg-zinc-50">
-                <Clock3 className="h-4 w-4 shrink-0 text-zinc-400" />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-medium text-zinc-900">{account.displayPhone || account.phoneMasked}</div>
-                  <div className="truncate text-xs text-zinc-500">{account.label}</div>
-                </div>
-                <span className="shrink-0 text-xs text-zinc-500">{formatRelativeTime(account.updatedAt)}</span>
-              </button>
-            )) : (
-              <div className="px-4 py-8 text-center text-sm text-zinc-500">暂无账号更新记录</div>
-            )}
-          </div>
-        </section>
-
-        <section className="overflow-hidden rounded-lg border border-zinc-200 bg-white shadow-[0_1px_2px_rgba(24,24,27,0.03)]">
-          <div className="border-b border-zinc-200 px-4 py-3">
-            <h2 className="text-sm font-semibold text-zinc-950">快捷操作</h2>
-            <p className="mt-0.5 text-xs text-zinc-500">进入常用运营工作区</p>
-          </div>
-          <div className="divide-y divide-zinc-100">
-            {[
-              { label: '管理账号', note: '查看状态与凭据能力', path: '/v2/accounts', icon: Smartphone, iconClass: 'bg-emerald-50 text-emerald-700' },
-              { label: '查看任务', note: '跟踪执行进度与结果', path: '/v2/tasks', icon: ClipboardList, iconClass: 'bg-sky-50 text-sky-700' },
-              { label: '查询业务', note: '进入在网业务工作台', path: '/v2/business', icon: SearchCheck, iconClass: 'bg-violet-50 text-violet-700' },
-              { label: '系统设置', note: '检查运行与安全配置', path: '/v2/settings', icon: Settings, iconClass: 'bg-zinc-100 text-zinc-700' },
-            ].map((action) => {
-              const Icon = action.icon
-              return (
-                <button
-                  key={action.path}
-                  type="button"
-                  onClick={() => onNavigate(action.path)}
-                  className="group flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-zinc-50">
-                  <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-md ${action.iconClass}`}>
-                    <Icon className="h-[18px] w-[18px]" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <strong className="block truncate text-sm font-medium text-zinc-900">{action.label}</strong>
-                    <small className="mt-0.5 block truncate text-xs text-zinc-500">{action.note}</small>
-                  </span>
-                  <ChevronRight className="h-4 w-4 shrink-0 text-zinc-300 group-hover:text-zinc-600" />
-                </button>
-              )
-            })}
-          </div>
-        </section>
-      </div>
+      </aside>
     </div>
-  )
+  </div>
 }

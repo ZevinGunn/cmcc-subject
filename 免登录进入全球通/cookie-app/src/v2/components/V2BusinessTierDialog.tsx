@@ -1,3 +1,4 @@
+import { useDialogDismiss } from '@/hooks/useDialogDismiss'
 import { Loader2, PackagePlus, Save, Trash2, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -40,19 +41,7 @@ export default function V2BusinessTierDialog({
     }
   }, [open, tier])
 
-  useEffect(() => {
-    if (!open) return
-    const previousOverflow = document.body.style.overflow
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !saving) onClose()
-    }
-    document.body.style.overflow = 'hidden'
-    document.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.body.style.overflow = previousOverflow
-      document.removeEventListener('keydown', onKeyDown)
-    }
-  }, [onClose, open, saving])
+  useDialogDismiss(onClose, { open, saving })
 
   if (!open || typeof document === 'undefined') return null
   const validCode = /^\d{1,20}$/.test(draft.id)

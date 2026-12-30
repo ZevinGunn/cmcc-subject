@@ -1,6 +1,14 @@
+import { copyText } from '@/lib/clipboard'
+import { useWedAppTokenConfig } from '@/hooks/useWedAppTokenConfig'
+import { readJsonResponse } from '@/lib/accountResponse'
+import type { ApiResponse as ApiResp, ApiFailure as ApiErr } from '../../shared/apiResponse'
+import { computeCookieValid, parseActivationPayload, parseActivationSummary, type ActivationSummary } from '../../shared/accountActivation'
+import { onlyDigits, formatBeijingDateTime, formatLoginMethod, type LastLoginMethod } from '@/lib/accountDisplay'
+import MaintenanceTotals from '@/components/MaintenanceTotals'
 import BrandLogo from '@/components/BrandLogo'
 import PhoneInput from '@/components/PhoneInput'
 import YunpanJumpActions from '@/components/YunpanJumpActions'
+import YunpanSmsVerification from '@/components/YunpanSmsVerification'
 import { getAccountLoginState } from '@/lib/accountLoginState'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
@@ -12,7 +20,6 @@ import {
   KeyRound,
   Loader2,
   Phone,
-  Puzzle,
   QrCode,
   RefreshCcw,
   Save,
@@ -26,22 +33,12 @@ import { cn } from '@/lib/utils'
 import AccountLoginDialog, { type LoginMethod } from '@/components/AccountLoginDialog'
 import {
   extractXdrReceive,
+  updateXdrCache,
+  type XdrCache,
   formatPrizeNames,
   loadXdrPrizeMap,
 } from '@/lib/xdrPrize'
 
-const WED_APP_TOKEN_CONFIG_KEY = 'wed_recharge_app_token_config'
-
-type ApiOk<T> = { ok: true; data: T; message?: string; requestId?: string }
-type ApiErr = {
-  ok: false
-  message: string
-  errorCode?: string
-  requestId?: string
-  phase?: string
-  debug?: unknown
-}
-type ApiResp<T> = ApiOk<T> | ApiErr
 
 type AccountSummary = {
   id: string
@@ -54,7 +51,8 @@ type AccountSummary = {
   cookieUpdatedAt?: string
   cookieInvalidAt?: string
   cookieInvalidReason?: string
-  lastLoginMethod?: 'cmcc_sms' | 'cmcc_qr' | 'yunpan' | 'manual_cookie'
+  lastLoginMethod?: LastLoginMethod
+  hasCmccNativeAppCookie?: boolean
   lastLoginAt?: string
   cookieSource?: 'sms' | 'qr' | 'yunpan' | 'manual' | 'qqt_sso'
   cookieExpireAt?: string
@@ -100,21 +98,6 @@ type WedRechargeInfo = {
   r5DrawStatus?: number
   r6DrawStatus?: number
   updatedAt?: string
-}
-
-type ActivationSummary = {
-  status?: number | string
-  message?: string
-  resultStatusCode?: number | string
-  resultStatusDesc?: string
-  dataResultCode?: string
-  dataResultDesc?: string
-  tariffPackages?: string
-  customerAssignment?: string
-  brandLevelName?: string
-  telNumStar?: string
-  oprTime?: string
-  id?: string
 }
 
 type ActivationState =
@@ -279,49 +262,6 @@ type TaskScheduleSummary = {
   updatedAt: string
 }
 
-function onlyDigits(value: string): string {
-  return value.replace(/\D+/g, '')
-}
-
-function formatBeijingDateTime(isoText?: string): string {
-  if (!isoText) return '—'
-  const date = new Date(isoText)
-  if (Number.isNaN(date.getTime())) return isoText
-  const parts = new Intl.DateTimeFormat('zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  }).formatToParts(date)
-
-  const map: Record<string, string> = {}
-  for (const p of parts) {
-    if (p.type !== 'literal') map[p.type] = p.value
-  }
-  if (
-    !map.year ||
-    !map.month ||
-    !map.day ||
-    !map.hour ||
-    !map.minute ||
-    !map.second
-  ) {
-    return isoText
-  }
-  return `${map.year}年${map.month}月${map.day}日 ${map.hour}:${map.minute}:${map.second}`
-}
-
-function formatLoginMethod(method?: AccountSummary['lastLoginMethod']): string {
-  if (method === 'cmcc_qr') return 'App扫码'
-  if (method === 'yunpan') return '云盘'
-  if (method === 'manual_cookie') return '手动CK'
-  return '验证码'
-}
-
 function formatExpiryRemain(expireAt?: string): string {
   if (!expireAt) return ''
   const expireMs = Date.parse(expireAt)
@@ -332,77 +272,6 @@ function formatExpiryRemain(expireAt?: string): string {
   if (hours >= 24) return `剩余 ${Math.floor(hours / 24)} 天 ${hours % 24} 小时`
   const minutes = Math.floor((diff % (60 * 60 * 1000)) / (60 * 1000))
   return `剩余 ${hours} 小时 ${minutes} 分`
-}
-
-function parseActivationSummary(
-  rawText: string,
-): ActivationSummary | undefined {
-  try {
-    const parsed = JSON.parse(rawText) as Record<string, unknown>
-    if (!parsed || typeof parsed !== 'object') return undefined
-    const resultStatus = (parsed.resultStatus ?? {}) as Record<string, unknown>
-    const data = (parsed.data ?? {}) as Record<string, unknown>
-    const resultData = (data.resultData ?? {}) as Record<string, unknown>
-    return {
-      status: parsed.status as number | string | undefined,
-      message: typeof parsed.message === 'string' ? parsed.message : undefined,
-      resultStatusCode: resultStatus.resultCode as number | string | undefined,
-      resultStatusDesc:
-        typeof resultStatus.resultDesc === 'string'
-          ? resultStatus.resultDesc
-          : undefined,
-      dataResultCode:
-        typeof data.resultCode === 'string' ? data.resultCode : undefined,
-      dataResultDesc:
-        typeof data.resultDesc === 'string' ? data.resultDesc : undefined,
-      tariffPackages:
-        typeof resultData.tariffPackages === 'string'
-          ? resultData.tariffPackages
-          : undefined,
-      customerAssignment:
-        typeof resultData.customerAssignment === 'string'
-          ? resultData.customerAssignment
-          : undefined,
-      brandLevelName:
-        typeof resultData.brandLevelName === 'string'
-          ? resultData.brandLevelName
-          : undefined,
-      telNumStar:
-        typeof resultData.telNumStar === 'string'
-          ? resultData.telNumStar
-          : undefined,
-      oprTime: typeof data.oprTime === 'string' ? data.oprTime : undefined,
-      id: typeof parsed.id === 'string' ? parsed.id : undefined,
-    }
-  } catch {
-    return undefined
-  }
-}
-
-function parseObjectRecord(rawText: string): Record<string, unknown> | undefined {
-  try {
-    const parsed = JSON.parse(rawText) as unknown
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return undefined
-    }
-    return parsed as Record<string, unknown>
-  } catch {
-    return undefined
-  }
-}
-
-function computeCookieValid(summary?: ActivationSummary): boolean | null {
-  if (!summary) return null
-  const statusOk = summary.status === 0 || summary.status === '0'
-  const resultOk =
-    summary.resultStatusCode === 0 || summary.resultStatusCode === '0'
-  const dataOk = summary.dataResultCode === '0000'
-  if (statusOk || resultOk || dataOk) return true
-  const statusKnown =
-    summary.status !== undefined ||
-    summary.resultStatusCode !== undefined ||
-    summary.dataResultCode !== undefined
-  return statusKnown ? false : null
 }
 
 function parseHeadersInputValue(
@@ -560,18 +429,6 @@ function isTodayIso(isoText?: string): boolean {
   return getDayKey(date) === getDayKey()
 }
 
-function extractXdrCache(raw: unknown): {
-  prodList: number[]
-  enjoycollectabletimes?: number
-} | null {
-  const parsed = extractXdrReceive(raw)
-  if (!parsed) return null
-  return {
-    prodList: parsed.prodList,
-    enjoycollectabletimes: parsed.enjoycollectabletimes,
-  }
-}
-
 function isTokenInvalidMessage(message?: string): boolean {
   if (!message) return false
   const lower = message.toLowerCase()
@@ -641,38 +498,7 @@ async function postJson<T>(url: string, body: unknown): Promise<ApiResp<T>> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
-  return readJsonResponse<T>(res)
-}
-
-async function readJsonResponse<T>(res: Response): Promise<ApiResp<T>> {
-  const text = await res.text()
-  if (!text.trim()) {
-    return {
-      ok: false,
-      message: `接口返回为空（HTTP ${res.status}）`,
-      errorCode: 'EMPTY_RESPONSE',
-    }
-  }
-  try {
-    const json = JSON.parse(text) as ApiResp<T>
-    if (!json.ok) console.warn('[api-error]', json)
-    return json
-  } catch {
-    const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 500)
-    console.warn('[api-invalid-json]', {
-      status: res.status,
-      statusText: res.statusText,
-      bodySnippet: snippet,
-    })
-    const looksHtml = /^<!doctype|^<html|<body/i.test(snippet)
-    return {
-      ok: false,
-      message: looksHtml
-        ? `接口临时返回了页面内容（HTTP ${res.status}），请稍后重试`
-        : `接口返回格式异常（HTTP ${res.status}${snippet ? `：${snippet}` : ''}）`,
-      errorCode: 'INVALID_JSON',
-    }
-  }
+  return readJsonResponse<T>(res, 'api')
 }
 
 export default function Home() {
@@ -742,12 +568,7 @@ export default function Home() {
     useState<BatchProgress | null>(null)
   const [qqtSspid, setQqtSspid] = useState<string>('')
   const [qqtById, setQqtById] = useState<Record<string, QqtAccountState>>({})
-  const [xdrById, setXdrById] = useState<
-    Record<
-      string,
-      { prodList: number[]; enjoycollectabletimes?: number; updatedAt?: string }
-    >
-  >({})
+  const [xdrById, setXdrById] = useState<XdrCache>({})
   const [xdrPrizeMap, setXdrPrizeMap] = useState<Record<string, string>>({})
   const [signAllInProgress, setSignAllInProgress] = useState(false)
   const [signBatchProgress, setSignBatchProgress] =
@@ -809,50 +630,14 @@ export default function Home() {
   const [showGlobalAppTokenConfig, setShowGlobalAppTokenConfig] = useState(false)
   const [showScheduleSettings, setShowScheduleSettings] = useState(false)
   const [showFilterTools, setShowFilterTools] = useState(false)
-  const [appTokenInput, setAppTokenInput] = useState('')
-  const [appTokenActivitySid, setAppTokenActivitySid] = useState('')
-  const [appTokenUserCheckId, setAppTokenUserCheckId] = useState('')
-  const [wedRechargeUseAppToken, setWedRechargeUseAppToken] = useState(false)
-  const [wedAppTokenConfigLoaded, setWedAppTokenConfigLoaded] = useState(false)
+  const {
+    wedRechargeUseAppToken, setWedRechargeUseAppToken,
+    appTokenInput, setAppTokenInput, appTokenActivitySid, setAppTokenActivitySid,
+    appTokenUserCheckId, setAppTokenUserCheckId,
+  } = useWedAppTokenConfig()
   const [accountToolboxId, setAccountToolboxId] = useState<string | null>(null)
   const [dailySignCache, setDailySignCache] = useState<Record<string, string>>({})
   const todayKeyRef = useRef(getDayKey())
-
-  useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(WED_APP_TOKEN_CONFIG_KEY)
-      if (raw) {
-        const parsed = JSON.parse(raw) as {
-          enabled?: boolean
-          appTokenInput?: string
-          sid?: string
-          userCheckId?: string
-        }
-        setWedRechargeUseAppToken(typeof parsed.enabled === 'boolean' ? parsed.enabled : true)
-        if (typeof parsed.appTokenInput === 'string') setAppTokenInput(parsed.appTokenInput)
-        if (typeof parsed.sid === 'string') setAppTokenActivitySid(parsed.sid)
-        if (typeof parsed.userCheckId === 'string') setAppTokenUserCheckId(parsed.userCheckId)
-      }
-    } catch {
-      // ignore invalid local config
-    } finally {
-      setWedAppTokenConfigLoaded(true)
-    }
-  }, [])
-
-  useEffect(() => {
-    if (!wedAppTokenConfigLoaded) return
-    try {
-      window.localStorage.setItem(WED_APP_TOKEN_CONFIG_KEY, JSON.stringify({
-        enabled: wedRechargeUseAppToken,
-        appTokenInput,
-        sid: appTokenActivitySid,
-        userCheckId: appTokenUserCheckId,
-      }))
-    } catch {
-      // ignore storage failures
-    }
-  }, [appTokenActivitySid, appTokenInput, appTokenUserCheckId, wedAppTokenConfigLoaded, wedRechargeUseAppToken])
 
   const smsNormalizedPhone = useMemo(
     () => onlyDigits(smsPhone),
@@ -916,10 +701,7 @@ export default function Home() {
   function hydrateCachedState(list: AccountSummary[]) {
     const nextActivation: Record<string, ActivationState> = {}
     const nextQqt: Record<string, QqtAccountState> = {}
-    const nextXdr: Record<
-      string,
-      { prodList: number[]; enjoycollectabletimes?: number; updatedAt?: string }
-    > = {}
+    const nextXdr: XdrCache = {}
 
     for (const account of list) {
       if (account.activationInfo) {
@@ -957,7 +739,7 @@ export default function Home() {
         }
       }
 
-      const xdr = extractXdrCache(account.xdrReceive)
+      const xdr = extractXdrReceive(account.xdrReceive)
       if (xdr) {
         nextXdr[account.id] = {
           ...xdr,
@@ -1163,10 +945,7 @@ export default function Home() {
       const parsed = JSON.parse(raw) as {
         day?: string
         qqtById?: Record<string, QqtAccountState>
-        xdrById?: Record<
-          string,
-          { prodList: number[]; enjoycollectabletimes?: number; updatedAt?: string }
-        >
+        xdrById?: XdrCache
       }
       if (!parsed || parsed.day !== getDayKey()) return
       if (parsed.qqtById && typeof parsed.qqtById === 'object') {
@@ -1209,14 +988,7 @@ export default function Home() {
       }
       const parsed = extractXdrReceive(r.data.receive)
       if (!parsed) return
-      setXdrById((prev) => ({
-        ...prev,
-        [id]: {
-          prodList: parsed.prodList,
-          enjoycollectabletimes: parsed.enjoycollectabletimes,
-          updatedAt: new Date().toISOString(),
-        },
-      }))
+      setXdrById((prev) => updateXdrCache(prev, id, parsed))
       patchAccountSummary(id, {
         xdrReceive:
           r.data.receive && typeof r.data.receive === 'object'
@@ -1330,8 +1102,8 @@ export default function Home() {
   }
 
   function formatTaskTypeName(type: BatchTaskSummary['type']): string {
-    if (type === 'refresh_and_sign') return '刷新+签到+拼图'
-    if (type === 'wed_recharge') return '周三拼图'
+    if (type === 'refresh_and_sign') return '刷新+签到'
+    if (type === 'wed_recharge') return '已下线活动：周三拼图'
     if (type === 'yunpan_activate') return '置换云盘全球通 Token'
     if (type === 'ck_maintenance') return 'CK 自动维护'
     if (type === 'activity_session_refresh') return '活动 CK 续期'
@@ -1391,7 +1163,7 @@ export default function Home() {
 	      body.sspid = qqtSspid.trim()
 	      body.forceDaily = true
 	    }
-    if (type === 'wed_recharge' || type === 'refresh_and_sign') {
+    if (type === 'wed_recharge') {
       if (!validateWedRechargeAppTokenInput()) return
       if (type === 'wed_recharge') {
         body.autoTaskList = true
@@ -1480,7 +1252,7 @@ export default function Home() {
 	      body.sspid = qqtSspid.trim()
 	      body.forceDaily = true
 	    }
-    if (type === 'wed_recharge' || type === 'refresh_and_sign') {
+    if (type === 'wed_recharge') {
       if (!validateWedRechargeAppTokenInput()) return
       if (type === 'wed_recharge') {
         body.autoTaskList = true
@@ -1859,7 +1631,11 @@ export default function Home() {
   }
 
   function buildWedRechargeRequestPayload(): Record<string, unknown> {
-    return { useAppToken: false }
+    if (!wedRechargeUseAppToken) return { useAppToken: false }
+    return {
+      useAppToken: true,
+      appTokenLogin: buildWedRechargeAppTokenLoginInput(),
+    }
   }
 
   async function importWedRechargeHar(file: File): Promise<void> {
@@ -1933,10 +1709,14 @@ export default function Home() {
     setWedRechargeLoading('query')
     setWedRechargeError(null)
     setWedRechargeSuccess(null)
+    if (!validateWedRechargeAppTokenInput()) {
+      setWedRechargeLoading(null)
+      return
+    }
     try {
       const r = await postJson<{ info: WedRechargeInfo }>(
         `/api/accounts/${id}/wed-recharge/query`,
-        { useAppToken: false },
+        buildWedRechargeRequestPayload(),
       )
       if (!r.ok) {
         setWedRechargeError(r.message || '查询失败')
@@ -2072,7 +1852,7 @@ export default function Home() {
         },
       }))
       patchAccountSummary(id, {
-        activationInfo: parseObjectRecord(r.data.decrypted),
+        activationInfo: parseActivationPayload(r.data.decrypted),
         activationCheckedAt: new Date().toISOString(),
       })
       if (r.data.cookieUpdated || r.data.phoneUpdated) await refreshAccounts(id)
@@ -2270,11 +2050,6 @@ export default function Home() {
     }
     if (action === 'legacyBusiness') {
       window.location.href = `/legacy-business-query?accountId=${encodeURIComponent(id)}&returnTo=${encodeURIComponent('/')}`
-      return
-    }
-    if (action === 'wed') {
-      const account = accounts.find((item) => item.id === id)
-      if (account) openWedRechargePanel(account)
       return
     }
     if (action === 'assign') {
@@ -3067,23 +2842,25 @@ export default function Home() {
     }
   }
 
-  async function onSendYunpanSms() {
+  async function onSendYunpanSms(puzzleVerifyCode?: string): Promise<boolean> {
     setError(null)
     setSuccess(null)
     setSending(true)
     try {
       const r = await postJson<{ cooldownSeconds: number }>(
         '/api/accounts/yunpan/sms/send',
-        { phone: yunpanNormalizedPhone },
+        { phone: yunpanNormalizedPhone, ...(puzzleVerifyCode ? { puzzleVerifyCode } : {}) },
       )
       if (!r.ok) {
         setError(r.message || '云盘验证码发送失败')
-        return
+        return false
       }
       setSuccess('云盘验证码已发送')
       setCooldown(Math.max(1, Math.min(120, r.data.cooldownSeconds || 60)))
+      return true
     } catch {
       setError('网络异常，请重试')
+      return false
     } finally {
       setSending(false)
     }
@@ -3172,10 +2949,10 @@ export default function Home() {
     await refreshAccounts(args.accountId)
     setExpandedAccountId(args.accountId)
     if (args.cookie) setExpandedCookie(args.cookie)
-    if (args.method !== 'yunpan') await activateAccount(args.accountId)
+    if (args.method !== 'yunpan' && args.method !== 'app_token' && args.method !== 'cmcc_app_cookie') await activateAccount(args.accountId)
     setShowAddModal(false)
     setLoginDialogAccount(null)
-    setSuccess(args.warning || (args.method === 'yunpan' ? args.cookie ? '云盘登录成功，全球通 Token 与 10086 CK 已更新' : '云盘登录成功，全球通 Token 已更新' : '登录成功，账号信息已更新'))
+    setSuccess(args.warning || (args.method === 'yunpan' ? args.cookie ? '云盘登录成功，全球通 Token 与 10086 CK 已更新' : '云盘登录成功，全球通 Token 已更新' : args.method === 'app_token' ? 'appToken 登录成功，活动会话已保存' : args.method === 'cmcc_app_cookie' ? '中国移动 App 会话已保存' : '登录成功，账号信息已更新'))
   }
 
   function openLoginDialog(account?: AccountSummary) {
@@ -3590,23 +3367,6 @@ export default function Home() {
     } catch (e) {
       setError(e instanceof Error ? e.message : '复制 token 失败')
     }
-  }
-
-  async function copyText(text: string): Promise<void> {
-    if (!text) return
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(text)
-      return
-    }
-    const textarea = document.createElement('textarea')
-    textarea.value = text
-    textarea.style.position = 'fixed'
-    textarea.style.opacity = '0'
-    document.body.appendChild(textarea)
-    textarea.focus()
-    textarea.select()
-    document.execCommand('copy')
-    document.body.removeChild(textarea)
   }
 
   async function refreshPublicLinks() {
@@ -4096,7 +3856,7 @@ export default function Home() {
           account={loginDialogAccount ?? undefined}
           defaultMethod={
             (loginDialogAccount?.lastLoginMethod === 'cmcc_qr' ||
-            loginDialogAccount?.lastLoginMethod === 'manual_cookie' || loginDialogAccount?.lastLoginMethod === 'yunpan'
+            loginDialogAccount?.lastLoginMethod === 'manual_cookie' || loginDialogAccount?.lastLoginMethod === 'yunpan' || loginDialogAccount?.lastLoginMethod === 'app_token' || loginDialogAccount?.hasCmccNativeAppCookie
               ? loginDialogAccount.lastLoginMethod
               : 'cmcc_sms') as LoginMethod
           }
@@ -4332,23 +4092,12 @@ export default function Home() {
                           />
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={onSendYunpanSms}
+                        <YunpanSmsVerification
+                          phone={yunpanNormalizedPhone}
                           disabled={!canSendYunpan}
-                          className={cn(
-                            'inline-flex h-10 items-center justify-center gap-2 rounded-xl px-3 text-sm font-medium transition',
-                            canSendYunpan
-                              ? 'bg-blue-600 text-white hover:bg-blue-700'
-                              : 'cursor-not-allowed bg-zinc-100 text-zinc-400',
-                          )}>
-                          {sending ? (
-                            <Loader2 className="h-4 w-4 animate-spin" />
-                          ) : null}
-                          {cooldown > 0
-                            ? `重新获取(${cooldown}s)`
-                            : '获取验证码'}
-                        </button>
+                          cooldown={cooldown}
+                          onVerified={onSendYunpanSms}
+                        />
                       </div>
                     </div>
 
@@ -4807,13 +4556,13 @@ export default function Home() {
                     disabled: selectedAccountIds.length === 0 || adminTaskRunning,
                   },
                   {
-                    label: '一键签到+拼图',
+                    label: '一键刷新并签到',
                     icon: ListChecks,
                     run: () => void startAdminBatchTask('refresh_and_sign'),
                     disabled: !hasRefreshTargets || adminTaskRunning,
                   },
                   {
-                    label: '选中签到+拼图',
+                    label: '选中刷新并签到',
                     icon: ListChecks,
                     run: () => void startSelectedBatchTask('refresh_and_sign'),
                     disabled: selectedAccountIds.length === 0 || adminTaskRunning,
@@ -4822,18 +4571,6 @@ export default function Home() {
                     label: '选中查询信息',
                     icon: Search,
                     run: () => void startSelectedBatchTask('query_info'),
-                    disabled: selectedAccountIds.length === 0 || adminTaskRunning,
-                  },
-                  {
-                    label: '一键完成周三拼图',
-                    icon: RefreshCcw,
-                    run: () => void startAdminBatchTask('wed_recharge'),
-                    disabled: !hasRefreshTargets || adminTaskRunning,
-                  },
-                  {
-                    label: '选中周三拼图',
-                    icon: RefreshCcw,
-                    run: () => void startSelectedBatchTask('wed_recharge'),
                     disabled: selectedAccountIds.length === 0 || adminTaskRunning,
                   },
                   {
@@ -4883,7 +4620,6 @@ export default function Home() {
                     },
                     disabled: false,
                   },
-                  { label: '周三拼图互转', icon: Puzzle, run: () => { window.location.href = '/benefits/wed-puzzle?from=home' }, disabled: false },
                 ].map((item) => {
                   const Icon = item.icon
                   return (
@@ -5024,7 +4760,6 @@ export default function Home() {
                   { label: '旧版已订业务', action: 'legacyBusiness' as const, disabled: false },
                   { label: '查询和退订', action: 'shopBusiness' as const, disabled: !accountToolboxAccount.hasCookie },
                   { label: '全球通签到', action: 'sign' as const, disabled: !accountToolboxAccount.hasCookie && !accountToolboxAccount.hasYunpanSession && !accountToolboxAccount.qqtAccessToken },
-                  { label: '周三拼图', action: 'wed' as const, disabled: !accountToolboxAccount.hasCookie },
                   { label: '分配邀请码', action: 'assign' as const, disabled: false },
                   { label: '失效处理', action: 'disable' as const, disabled: false },
                   { label: '删除账号', action: 'remove' as const, disabled: false },
@@ -5542,7 +5277,7 @@ export default function Home() {
                     </div>
                   ) : null}
                   <div className="text-[11px] leading-5 text-zinc-500">
-                    周三拼图会先用当前 10086 CK 自动刷新活动会话，再查询或执行任务。
+                    历史周三拼图任务仍可查看执行记录；该活动已停止新参与。
                   </div>
                 </div>
               </div>
@@ -5635,6 +5370,7 @@ export default function Home() {
                     </div>
                   ) : null}
                   <div className="space-y-2">
+                    {taskLogModalTask.type === 'ck_maintenance' && <MaintenanceTotals items={taskLogModalTask.items} />}
                     {taskLogModalTask.items.map((item) => (
                       <div key={item.id} className="rounded-lg border border-zinc-200 bg-white p-3 text-xs">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -6103,21 +5839,6 @@ export default function Home() {
                       ? xdrPrizeNames
                       : '未领取'
                     : '—'
-                  const wedTaskItem =
-                    activeAdminTask?.type === 'wed_recharge'
-                      ? activeAdminTask.items.find((item) => item.accountId === a.id)
-                      : undefined
-                  const wedStatusText = wedTaskItem
-                    ? wedTaskItem.status === 'running'
-                      ? '进行中'
-                      : wedTaskItem.status === 'success'
-                        ? '已完成'
-                        : wedTaskItem.status === 'failed'
-                          ? '失败'
-                          : wedTaskItem.status === 'skipped'
-                            ? '已跳过'
-                            : '排队中'
-                    : `未参与：当前次数 ${a.wedRechargeInfo?.drawTimes ?? '—'}`
                   return (
                     <tr
                       key={a.id}
@@ -6536,25 +6257,6 @@ export default function Home() {
                             删除
                           </button>
 
-                          <button
-                            type="button"
-                            onClick={() => activeAdminTask ? openTaskLogModal(activeAdminTask) : undefined}
-                            disabled={!wedTaskItem || !activeAdminTask}
-                            className={cn(
-                              'inline-flex items-center gap-1 rounded-lg px-2 py-1 font-medium',
-                              wedTaskItem?.status === 'running'
-                                ? 'bg-sky-50 text-sky-700'
-                                : wedTaskItem?.status === 'success'
-                                  ? 'bg-emerald-50 text-emerald-700'
-                                  : wedTaskItem?.status === 'failed'
-                                    ? 'bg-red-50 text-red-700'
-                                    : wedTaskItem
-                                      ? 'bg-zinc-100 text-zinc-600'
-                                      : 'cursor-not-allowed bg-zinc-100 text-zinc-400',
-                            )}>
-                            {wedTaskItem ? <FileText className="h-3.5 w-3.5" /> : null}
-                            {wedStatusText}
-                          </button>
                         </div>
                       </td>
                     </tr>

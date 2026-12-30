@@ -9,4 +9,4 @@ if ! command -v node >/dev/null 2>&1; then
 fi
 if [ ! -d node_modules ]; then npm ci --no-audit --no-fund; fi
 if [ ! -f dist/index.html ]; then npm run build; fi
-node scripts/start.mjs
+bash scripts/start.sh

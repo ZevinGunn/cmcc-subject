@@ -7,6 +7,24 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
+// 活动宿主先查自己的 vendor，再从工作台加载这些共享模块。两个宿主各有独立的 HTTP 适配器。
+const activityWorkspaceFiles = new Set([
+  'store', 'engine', 'mobile_capture', 'capture_sync', 'task_fields', 'message_text', 'campaign', 'credential_health', 'activity_directory',
+].map(name => 'integrations/lingxi-workspace/server/' + name + '.py'))
+
+// 只比较上次发布之后的改动。缺少可核对的基线时保守覆盖已安装模块。
+export function affectedServices(files) {
+  const changed = prefix => !files || files.some(file =>
+    file.startsWith(prefix) && !/(^|\/)(tests?\/|test_)|\.(md|test\.mjs)$|\/checkin_bridge_(fixture\.py|browser\.mjs)$/.test(file))
+  const network = changed('deploy/direct_network.py')
+  const sharedActivity = changed('deploy/activity_ledger.py') || changed('deploy/recharge_logs.py') || changed('deploy/manual_activity_log.py') || changed('integrations/lingxi-activities/vendor/static/panel_message.js')
+  return {
+    workspace: network || changed('integrations/lingxi-workspace/') || changed('deploy/workspace/'),
+    activity: network || sharedActivity || changed('integrations/lingxi-activities/') || files.some(file => activityWorkspaceFiles.has(file)),
+    modules: network || sharedActivity || changed('deploy/modules/'),
+  }
+}
+
 export function frontendAssets(html) {
   return [...new Set([...html.matchAll(/(?:src|href)="(\/assets\/[^"?#]+)(?:[?#][^"]*)?"/g)].map((match) => match[1]))]
 }
@@ -70,11 +88,17 @@ function assetFiles(directory) {
   return files.sort()
 }
 
-async function waitForRelease(base, manifest, dist) {
+export async function waitForRelease(base, manifest, dist, request = fetch, pause = (milliseconds) => new Promise(resolve => setTimeout(resolve, milliseconds))) {
   let reason
-  for (let attempt = 0; attempt < 8; attempt += 1) {
-    try { await verifyRelease(base, manifest, dist); return } catch (error) { reason = error }
-    if (attempt < 7) await new Promise((resolve) => setTimeout(resolve, 1500))
+  let connectionFailures = 0
+  for (let attempt = 0; attempt < 48; attempt += 1) {
+    try { await verifyRelease(base, manifest, dist, request); return } catch (error) { reason = error }
+    const temporaryConnection = ['TimeoutError', 'AbortError'].includes(reason.name) || ['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT'].includes(reason.cause?.code)
+    if (temporaryConnection) connectionFailures += 1
+    // Nginx 的文件描述符缓存按路径保留旧 index.html，切换 dist 符号链接后最长需 60 秒刷新。
+    if (attempt >= 7 && reason.message !== '页面仍引用旧版构建资源' && (!temporaryConnection || connectionFailures > 3)) break
+    if (attempt === 7 && reason.message === '页面仍引用旧版构建资源') console.log('[release] 静态入口仍引用旧版本，等待文件缓存刷新')
+    if (attempt < 47) await pause(1500)
   }
   throw new Error(`${new URL(base).host} 发布验证失败：${reason.message}`)
 }
@@ -89,6 +113,22 @@ export async function release() {
   const processes = JSON.parse(execFileSync(process.execPath, [pm2, 'jlist'], { encoding: 'utf8', maxBuffer: 10 * 1024 * 1024 }))
   const service = processes.find((item) => item.name === (process.env.COOKIE_APP_PM2_NAME || 'cookie-app'))
   if (!service || path.resolve(service.pm2_env.pm_cwd) !== root || service.pm2_env.status !== 'online') throw new Error('未找到当前仓库对应的在线 PM2 服务')
+  const fromRevision = readManifest(path.join(root, 'dist'))?.revision
+  let changedFiles
+  if (/^[a-f0-9]{7,40}$/.test(fromRevision || '')) {
+    try {
+      changedFiles = execFileSync(git, ['diff', '--no-renames', '--name-only', '-z', fromRevision, revision, '--'], { cwd: root, encoding: 'utf8' }).split('\0')
+    } catch { console.warn('[release] 找不到基线提交，将核验所有关联服务') }
+  }
+  const affected = affectedServices(changedFiles)
+  const moduleService = affected.modules && processes.find(item => item.name === 'cookie-cmcc-1')
+  if (moduleService && (path.resolve(moduleService.pm2_env.pm_cwd) !== root || moduleService.pm2_env.status !== 'online')) throw new Error('共享模块不属于当前仓库或未在线')
+  const workspaceName = process.env.COOKIE_LINGXI_WORKSPACE_PM2_NAME || 'cookie-lingxi-workspace'
+  const workspaceService = affected.workspace && processes.find((item) => item.name === workspaceName)
+  if (workspaceService && (path.resolve(workspaceService.pm2_env.pm_cwd) !== root || workspaceService.pm2_env.status !== 'online')) throw new Error('找到的灵犀工作台 PM2 服务不属于当前仓库或未在线')
+  const activityService = affected.activity && processes.find((item) => item.name === 'cookie-lingxi-activities')
+  if (activityService && (path.resolve(activityService.pm2_env.pm_cwd) !== root || activityService.pm2_env.status !== 'online')) throw new Error('活动服务不属于当前仓库或未在线')
+  const selected = [service, workspaceService, activityService, moduleService].filter(Boolean)
   const port = Number(service.pm2_env.PORT || service.pm2_env.API_PORT || 3101)
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('PM2 服务端口无效')
   const publicBase = process.env.PUBLIC_BASE_URL || 'https://home.1008086.xyz'
@@ -118,9 +158,18 @@ export async function release() {
     fs.renameSync(temporaryLink, dist)
   }
   try {
+    // 记录每次发布的目标与恢复基线。仅写入本机发布日志，不写入可公开访问的静态文件。
+    fs.writeSync(log, JSON.stringify({ event: 'release-plan', revision, fromRevision, services: selected.map(s => s.name) }) + '\n')
     run('npm', ['run', 'check'], '类型检查')
     run('npm', ['test'], 'API 与 UI 测试')
     run('npm', ['run', 'test:release'], '发布流程测试')
+    const verifyTransport = ['-B', '-c', 'from deploy.direct_network import verify_transport; verify_transport()']
+    if (workspaceService) run(path.join(root, '.workspace/venv/bin/python'), verifyTransport, '检查工作台直连依赖')
+    if (moduleService || activityService) run(path.join(root, '.workspace/activities-venv/bin/python'), verifyTransport, '检查活动直连依赖')
+    if (workspaceService) run(path.join(root, '.workspace/venv/bin/python'), [
+      '-B', '-m', 'unittest', 'discover', '-s', 'integrations/lingxi-workspace/tests', '-p', 'test_campaign_records.py',
+    ], '口令历史与用户隔离回归')
+    if (moduleService) run(path.join(root, '.workspace/activities-venv/bin/python'), ['-B', '-m', 'unittest', 'discover', '-s', 'deploy/modules', '-p', 'test_*.py'], '共享模块回归')
     run('npm', ['run', 'build', '--', '--outDir', staging], '构建新 dist')
     const builtRevision = execFileSync(git, ['rev-parse', '--short=12', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()
     if (builtRevision !== revision) throw new Error('验证期间 Git 版本发生变化，请重新发布')
@@ -153,8 +202,17 @@ export async function release() {
     switchTo(target)
     switched = true
     run(process.execPath, [pm2, 'reload', service.name], '重载 cookie-app 服务')
+    if (moduleService) run(process.execPath, [pm2, 'reload', moduleService.name], '重载共享活动模块')
+    if (workspaceService) run(process.execPath, [pm2, 'reload', workspaceService.name], '重载灵犀工作台服务')
+    if (activityService) run(process.execPath, [pm2, 'reload', activityService.name], '重载移动活动服务')
     await waitForRelease(`http://127.0.0.1:${port}`, manifest, dist)
     await waitForRelease(publicBase, manifest, dist)
+    const online = JSON.parse(execFileSync(process.execPath, [pm2, 'jlist'], {encoding:'utf8', maxBuffer:10*1024*1024}))
+    for (const item of selected) {
+      const live = online.find(candidate => candidate.name === item.name)
+      if (!live || live.pm2_env.status !== 'online' || live.pm2_env.pm_uptime <= item.pm2_env.pm_uptime) throw new Error(item.name + ' 未完成重载')
+      fs.writeSync(log, JSON.stringify({ event: 'reloaded', service: item.name, revision, startedAt: live.pm2_env.pm_uptime }) + '\n')
+    }
     console.log(`[release] 发布成功：${manifest.id}`)
     console.log(`[release] 公网版本已验证：${new URL(publicBase).origin}`)
     console.log(`[release] 压缩包：${path.join(deploy, `dist-${manifest.id}.tar.gz`)}`)

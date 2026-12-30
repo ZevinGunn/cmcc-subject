@@ -1,12 +1,13 @@
 import {randomUUID} from 'node:crypto';
+import fs from 'node:fs';
 import {Service} from './service.js';
 import {Catalog,assertConfigReady} from './catalog.js';
 import {AccountStore} from './account-store.js';
 import {AppError,maskPhone} from './domain.js';
 
 export class Accounts {
- constructor(bridgeFactory,ledger,{now=Date.now,store=new AccountStore(ledger.directory)}={}){
-  Object.assign(this,{bridgeFactory,ledger,now,store});this.catalog=new Catalog(ledger.directory);this.items=structuredClone(store.data.items);this.selectedId=store.data.selectedId;this.sessions=new Map();this.draft=null;this.busy=false;this.epoch=randomUUID();this.cacheError='';
+ constructor(bridgeFactory,ledger,{now=Date.now,store=new AccountStore(ledger.directory),defaultConfigId=''}={}){
+  Object.assign(this,{bridgeFactory,ledger,now,store});this.catalog=new Catalog(ledger.directory);if(defaultConfigId&&!fs.existsSync(this.catalog.file)&&this.catalog.list().some(c=>c.id===defaultConfigId))this.catalog.select(defaultConfigId);this.items=structuredClone(store.data.items);this.selectedId=store.data.selectedId;this.sessions=new Map();this.draft=null;this.busy=false;this.epoch=randomUUID();this.cacheError='';
   for(const item of this.items)item.status=item.session?'cached':item.status==='signed_out'?'signed_out':'expired';
   if(!this.items.some(a=>a.id===this.selectedId))this.selectedId=this.items[0]?.id||null;
   this.empty=new Service(bridgeFactory(),ledger,now,this.catalog);this.loginRate={lastLoginSmsAt:-Infinity,loginSmsWindow:0,loginSmsCount:0};
@@ -55,6 +56,8 @@ export class Accounts {
   if(!cached&&this.items.length>=50)throw new AppError('ACCOUNT_LIMIT','最多保存 50 个账号，请先移除不使用的账号');
   const d=await this.newDraft();Object.assign(d,this.loginRate);try{await d.sendLoginSms(phone,agreed);}finally{for(const key of Object.keys(this.loginRate))this.loginRate[key]=d[key];}return this.snapshot();
  });}
+ async startSimLogin(phone,agreed){return this.exclusive(async()=>{const d=await this.newDraft();Object.assign(d,this.loginRate);return d.startSimLogin(phone,agreed);});}
+ async pollSimLogin(id){return this.exclusive(async()=>{if(!this.draft)throw new AppError('LOGIN_CHALLENGE_INVALID','请先发起 SIM 认证');const result=await this.draft.pollSimLogin(id);if(result.account)return this.acceptDraft();return result;});}
  async acceptDraft(){
   const d=this.draft;if(!d?.account)throw new AppError('LOGIN_REQUIRED','请先登录账号',401);const existing=this.items.find(a=>a.phone===d.account.phone);
   if(existing&&this.hasSession(existing)){try{await this.authenticate(existing);await d.bridge.close();this.draft=null;if(this.selectedId!==existing.id)await this.release(this.selectedId);this.selectedId=existing.id;this.epoch=randomUUID();this.tryPersist();return this.snapshot();}catch(e){if(e.status!==401&&e.code!=='ACCOUNT_CHANGED')throw e;}}

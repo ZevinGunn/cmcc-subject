@@ -75,7 +75,23 @@ async function request(path, options = {}) {
     ...options,
     body: options.body ? JSON.stringify(options.body) : undefined,
   })
-  const data = await res.json().catch(() => ({}))
+  const responseText = await res.text()
+  let data
+  try {
+    data = JSON.parse(responseText)
+  } catch {
+    data = {
+      ok: false,
+      message: `接口返回 HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''}，响应不是 JSON`,
+      errorCode: res.ok ? 'INVALID_RESPONSE' : 'HTTP_ERROR',
+      httpStatus: res.status,
+      contentType: res.headers.get('content-type') || '',
+      raw: responseText,
+    }
+  }
+  if (!data || typeof data !== 'object') {
+    data = { ok: false, message: '接口响应格式不正确', errorCode: 'INVALID_RESPONSE', httpStatus: res.status, raw: responseText }
+  }
   logFrontend('frontend:response', {
     path,
     method: options.method || 'GET',
@@ -86,15 +102,16 @@ async function request(path, options = {}) {
     message: data.message || '',
     sessionId: data.data?.session?.id || data.session?.id || options.body?.sessionId || '',
   })
-  if (!data.ok) {
-    const error = new Error(data.message || '请求失败')
+  if (!res.ok || !data.ok) {
+    const error = new Error(data.message || `请求失败（HTTP ${res.status}）`)
     error.payload = data
+    error.httpStatus = res.status
     logFrontend('frontend:error', {
       path,
       method: options.method || 'GET',
       message: error.message,
       errorCode: data.errorCode || '',
-      raw: data.raw,
+      raw: path.startsWith('/auth/') ? '[AUTH_RESPONSE_OMITTED]' : data.raw,
     })
     throw error
   }

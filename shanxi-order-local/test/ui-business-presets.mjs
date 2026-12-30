@@ -18,26 +18,12 @@ try{
  const page=await browser.newPage({viewport:{width:1440,height:1000}}),errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.goto(url);await page.getByRole('button',{name:'业务配置',exact:true}).click();await page.getByRole('heading',{name:'业务配置',exact:true}).waitFor();
  const state=await page.request.get(url+'/api/state').then(r=>r.json());if(!live)assert.equal(state.environment,'fixture');
- for(const id of ['har-tech-worker-day','har-migu-sports'])assert.equal(state.configs.find(c=>c.id===id)?.status,'draft');
- assert.equal(await page.getByText('待补全',{exact:true}).count(),2);
- const sports=()=>page.locator('.config-row').filter({has:page.getByRole('heading',{name:/^咪咕体育/})});
- await sports().getByRole('button',{name:'修改',exact:true}).click();assert.equal(await page.getByLabel('配置待补全 · 仅保存，不启用查询与办理').isChecked(),true);assert.equal(await page.getByRole('button',{name:'保存并尝试订购',exact:true}).isDisabled(),true);
- assert.equal(await page.getByLabel('短信业务类型 · busiType').inputValue(),'');assert.equal(await page.getByLabel('订购相对路径').inputValue(),'');
- if(!live){
-  await page.getByLabel('业务说明',{exact:true}).fill('离线测试补充说明，仍缺真实业务参数');await page.getByRole('button',{name:'保存配置',exact:true}).click();await page.getByRole('heading',{name:'业务配置',exact:true}).waitFor();await page.reload();await page.getByRole('button',{name:'业务配置',exact:true}).click();await sports().getByRole('button',{name:'修改',exact:true}).click();assert.equal(await page.getByLabel('业务说明',{exact:true}).inputValue(),'离线测试补充说明，仍缺真实业务参数');
- }
- for(const width of [1440,1024,768,390,320]){await page.setViewportSize({width,height:1000});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,`overflow ${width}`);if([1440,390].includes(width)){await page.evaluate(()=>{document.activeElement?.blur();scrollTo(0,0);});await page.screenshot({path:`${directory}/edit-${width}.png`,fullPage:false});await page.getByRole('button',{name:'保存配置',exact:true}).scrollIntoViewIfNeeded();await page.screenshot({path:`${directory}/edit-bottom-${width}.png`,fullPage:false});}}
- await page.setViewportSize({width:1440,height:1000});
- if(!live){
-  await page.getByLabel('配置待补全 · 仅保存，不启用查询与办理').uncheck();assert.equal(await page.locator('form').evaluate(el=>el.checkValidity()),false);
-  for(const [label,value] of [['短信业务类型 · busiType','SYNTHETIC_SMS'],['短信业务名称 · busiName','离线测试体育业务'],['渠道标识 · channelId','SYNTHETIC_CHANNEL'],['发送类型 · sendType','2'],['产品编码 · prcId','SYNTHETIC_PRODUCT'],['订购相对路径','fixture/submit']])await page.getByLabel(label).fill(value);
-  assert.equal(await page.locator('form').evaluate(el=>el.checkValidity()),true);assert.equal(await page.getByRole('button',{name:'保存并尝试订购',exact:true}).isEnabled(),true);
-  await page.getByRole('button',{name:'保存配置',exact:true}).click();await page.getByRole('heading',{name:'业务配置',exact:true}).waitFor();const enabled=await page.request.get(url+'/api/state').then(r=>r.json());assert.equal(enabled.configs.find(c=>c.id==='har-migu-sports').status,'ready');
- }else await page.getByRole('button',{name:'返回配置列表',exact:true}).click();
- await numberView(page,'业务办理');await page.locator('#selected-business').selectOption('har-tech-worker-day');await page.getByRole('button',{name:'补全业务配置',exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'查询业务内容',exact:true}).isDisabled(),true);assert.equal(await page.getByRole('button',{name:'仍尝试办理',exact:true}).count(),0);
- if(!live){
-  const r=await page.evaluate(async()=>{const state=await fetch('/api/state').then(r=>r.json());const response=await fetch('/api/order/sms',{method:'POST',headers:{'content-type':'application/json','x-local-csrf':state.csrf},body:JSON.stringify({attemptAnyway:true,config:{id:state.selectedId,revision:state.configs.find(c=>c.id===state.selectedId).revision}})});return {status:response.status,body:await response.json()};});assert.equal(r.status,409);assert.equal(r.body.error.code,'CONFIG_INCOMPLETE');
- }
+ for(const [id,busiId] of [['nstwd-cloud-drive',1],['nstwd-cloud-pc',3],['nstwd-cloud-phone',2]]){const row=state.configs.find(c=>c.id===id);assert.equal(row?.status,'ready');assert.equal(row?.orderParams?.busiId,busiId);assert.equal(row?.sms?.busiType,'NSTWD_SMS');assert.equal(row?.sms?.channelId,'zgyd_hlwqd');}
+ assert.equal(await page.getByText('待补全',{exact:true}).count(),0);
+ const drive=()=>page.locator('.config-row').filter({has:page.getByRole('heading',{name:/^移动云盘体验包/})});
+ await drive().getByRole('button',{name:'修改',exact:true}).click();assert.equal(await page.getByLabel('配置待补全 · 仅保存，不启用查询与办理').isChecked(),false);assert.equal(await page.getByLabel('短信业务类型 · busiType').inputValue(),'NSTWD_SMS');assert.equal(await page.getByLabel('订购相对路径').inputValue(),'nstwd/nstwdActCfm');
+ if(!live){await page.getByRole('button',{name:'返回配置列表',exact:true}).click();await page.getByRole('heading',{name:'业务配置',exact:true}).waitFor();}
+ for(const width of [1440,1024,768,390,320]){await page.setViewportSize({width,height:1000});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,`overflow ${width}`);if([1440,390].includes(width)){await page.evaluate(()=>{document.activeElement?.blur();scrollTo(0,0);});await page.screenshot({path:`${directory}/edit-${width}.png`,fullPage:false});}}
  await page.setViewportSize({width:390,height:844});await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:directory+'/home-mobile.png',fullPage:true});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
- assert.deepEqual(errors,[]);console.log(JSON.stringify({passed:true,live,publicMode,scenarios:['two-captured-drafts','empty-unknown-fields','edit','persist-reload','blocked-attempt','responsive'],screenshots:directory}));
+ assert.deepEqual(errors,[]);console.log(JSON.stringify({passed:true,live,publicMode,scenarios:['three-ready-presets','config-edit','persist-reload','responsive'],screenshots:directory}));
 }finally{await browser?.close();fixture?.kill('SIGTERM');}

@@ -1,3 +1,4 @@
+import { AigouOrderError, asRecord, parseJson, resultCode, resultMessage, text, type JsonRecord } from './aigouResponse.js'
 import crypto from 'node:crypto'
 import { httpsRequestText } from './cmccHttp.js'
 import { mergeCookieWithSetCookie, parseCookieHeader } from './cookieUtils.js'
@@ -15,8 +16,6 @@ export const AIGOU_GENERIC_DEFAULTS = {
   selfChannelCode: 'P00000139704',
   referer: 'bojinyear',
 } as const
-
-type JsonRecord = Record<string, unknown>
 
 export type AigouOrderMode = 'rights' | 'package'
 
@@ -100,46 +99,7 @@ export const AIGOU_PRODUCT_PRESETS: AigouProductInput[] = [
   { code: 'xbklhhy', name: '星巴克联合会员', skuId: '100000098326', productCode: '100000098326', pageId: '1878635095121567744', protocolSequenceId: '2071296758389432320', orderMode: 'package', channelCode: 'P00000132000', selfChannelCode: 'P00000132000', touchCode: 'P00000132000', referer: 'xbklhhy', smsCodeTypeEnum: '505' },
 ]
 
-export class AigouOrderError extends Error {
-  readonly code: string
-  readonly status: number
-  readonly response?: unknown
-
-  constructor(message: string, code = 'AIGOU_ORDER_ERROR', status = 424, response?: unknown) {
-    super(message)
-    this.name = 'AigouOrderError'
-    this.code = code
-    this.status = status
-    this.response = response
-  }
-}
-
-function asRecord(value: unknown): JsonRecord | undefined {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value as JsonRecord : undefined
-}
-
-function text(value: unknown): string {
-  return value === null || value === undefined ? '' : String(value).trim()
-}
-
-function resultCode(payload: JsonRecord | undefined): string {
-  return text(payload?.resultCode ?? payload?.code)
-}
-
-function resultMessage(payload: JsonRecord | undefined, fallback: string): string {
-  return text(payload?.msg ?? payload?.message ?? payload?.resultMsg) || fallback
-}
-
-function parseJson(value: string): JsonRecord {
-  try {
-    const parsed = JSON.parse(value) as unknown
-    const record = asRecord(parsed)
-    if (record) return record
-  } catch {
-    // Normalized below.
-  }
-  throw new AigouOrderError('爱购商城返回了无法解析的响应', 'INVALID_UPSTREAM_RESPONSE', 502)
-}
+export { AigouOrderError } from './aigouResponse.js'
 
 function identifier(value: unknown, field: string, required = true): string {
   const result = text(value)

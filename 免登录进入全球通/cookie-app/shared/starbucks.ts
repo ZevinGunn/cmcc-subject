@@ -20,6 +20,17 @@ export type StarbucksAccount = {
 }
 export type StarbucksCode = { id: string; title: string; phoneMasked: string; code: string; shortCode: string; expiryText: string }
 export type StarbucksState = { accounts: StarbucksAccount[]; configured: boolean; identity: string }
+export function isStarbucksSmsCode(value: unknown): value is string {
+  return typeof value === 'string' && /^\d{4,8}$/.test(value)
+}
+export const STARBUCKS_SMS_UNAVAILABLE = '短信登录暂不可用，请先在星巴克 App 中完成登录或验证，再扫码添加账号。'
+export type StarbucksQrView = {
+  id: string
+  status: 'starting' | 'waiting' | 'scanned' | 'verifying' | 'authorized' | 'expired' | 'error'
+  expiresAt: number
+  image?: string
+  message?: string
+}
 export const starbucksStatusLabels: Record<StarbucksCouponStatus, string> = { active: '可用', used: '已使用', expired: '已过期', unknown: '状态未知' }
 export type StarbucksCouponEntry = StarbucksCoupon & { key: string; accountId: string; phoneMasked: string; invalidAt?: string }
 export type StarbucksExpiryFilter = 'all' | '7' | '30' | '90' | 'expired' | 'unknown'

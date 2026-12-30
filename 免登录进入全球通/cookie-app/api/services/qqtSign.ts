@@ -1,4 +1,5 @@
 import { httpsRequestText } from './cmccHttp.js'
+import { permissionDenied } from './credentialMaintenance.js'
 import { assertQqtActivitySuccess, currentQqtActivitySignState, readQqtSignDays, verifyQqtActivityState } from './qqtActivityState.js'
 import {
   mergeCookieWithSetCookie,
@@ -122,10 +123,7 @@ function isAuthInvalidMessage(message?: string): boolean {
 }
 
 function logQqtBody(tag: string, bodyText: string): void {
-  const normalized = bodyText.trim()
-  const preview =
-    normalized.length > 1200 ? `${normalized.slice(0, 1200)}...` : normalized
-  console.log(`[qqt] ${tag} body ${preview}`)
+  console.log('[qqt]', tag, { bytes: Buffer.byteLength(bodyText) })
 }
 
 type QqtSignPrize = {
@@ -663,6 +661,9 @@ export async function qqtSign(args: {
   logQqtBody('sign', res.bodyText)
   const parsed = safeJson(res.bodyText)
   const authMsg = extractMessage(parsed)
+  if (permissionDenied(authMsg, res.statusCode) || String((parsed as { code?: unknown })?.code) === '180000') {
+    return { ok: false, status: res.statusCode, message: '渠道受限，请使用官方 App' }
+  }
   if (isAuthInvalidMessage(authMsg)) {
     return {
       ok: false,
@@ -891,6 +892,9 @@ export async function qqtSignInfo(args: {
   logQqtBody('sign-info', res.bodyText)
   const parsed = safeJson(res.bodyText)
   const authMsg = extractMessage(parsed)
+  if (permissionDenied(authMsg, res.statusCode) || String((parsed as { code?: unknown })?.code) === '180000') {
+    return { ok: false, status: res.statusCode, message: '渠道受限，请使用官方 App' }
+  }
   if (isAuthInvalidMessage(authMsg)) {
     return {
       ok: false,

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { parseRightsRoutes, parseRoutes } from '../src/services/routeParser.js'
@@ -42,18 +43,6 @@ test('rejects invalid bundles and bundles without route objects', () => {
   assert.throws(() => parseRoutes('const value = { path: "/x" }', { baseUrl }), { code: 'NO_ROUTES_FOUND' })
 })
 
-test('extracts the supplied Beijing Mobile production bundle', { skip: !process.env.BMCC_BUNDLE_FILE }, async () => {
-  const source = await readFile(process.env.BMCC_BUNDLE_FILE, 'utf8')
-  const result = parseRoutes(source, { baseUrl })
-  assert.equal(result.stats.rawRoutes, 561)
-  assert.equal(result.stats.logicalRoutes, 547)
-  assert.equal(result.stats.uniquePaths, 545)
-  assert.equal(result.stats.exactDuplicates, 14)
-  assert.equal(result.stats.pathConflicts, 2)
-  assert.ok(result.routes.some((route) => route.name === 'broadbandAcceleration' && route.title === '宽带提速月包'))
-  assert.ok(result.routes.some((route) => route.path === '/broadbandSpeedUpPay' && route.title === '宽带提速包'))
-})
-
 test('extracts Umi hash routes, applies mapped titles and marks internal modules', () => {
   const source = `(() => {
     const pageNames = {
@@ -79,9 +68,17 @@ test('extracts Umi hash routes, applies mapped titles and marks internal modules
   assert.equal(result.routes.find((route) => route.path.includes('/common/hooks/')).internal, true)
 })
 
-test('extracts the supplied rights-front production bundle', { skip: !process.env.RIGHTS_BUNDLE_FILE }, async () => {
-  const source = await readFile(process.env.RIGHTS_BUNDLE_FILE, 'utf8')
-  const result = parseRightsRoutes(source, { baseUrl: 'https://xcxp.bj.10086.cn/rights-front/dist/index.html#' })
+function checkBusiness(result) {
+  assert.equal(result.stats.rawRoutes, 561)
+  assert.equal(result.stats.logicalRoutes, 547)
+  assert.equal(result.stats.uniquePaths, 545)
+  assert.equal(result.stats.exactDuplicates, 14)
+  assert.equal(result.stats.pathConflicts, 2)
+  assert.ok(result.routes.some((route) => route.name === 'broadbandAcceleration' && route.title === '宽带提速月包'))
+  assert.ok(result.routes.some((route) => route.path === '/broadbandSpeedUpPay' && route.title === '宽带提速包'))
+}
+
+function checkRights(result) {
   assert.equal(result.stats.rawRoutes, 346)
   assert.equal(result.stats.logicalRoutes, 345)
   assert.equal(result.stats.uniquePaths, 345)
@@ -90,4 +87,39 @@ test('extracts the supplied rights-front production bundle', { skip: !process.en
   assert.ok(result.routes.some((route) => route.path === '/activity/GoldFeedBack' && route.title === '黄金会员回馈活动'))
   assert.ok(result.routes.some((route) => route.path === '/act/gold2608'))
   assert.ok(!result.routes.some((route) => route.path === '/demo/offer'))
-})
+}
+
+// 先验证随仓发布的目录。只有提供当次导入的原始脚本时才验证完整解析流程。
+for (const [catalog, variable, parse, check] of [
+  ['seed-catalog.json', 'BMCC_BUNDLE_FILE', parseRoutes, checkBusiness],
+  ['seed-rights-catalog.json', 'RIGHTS_BUNDLE_FILE', parseRightsRoutes, checkRights],
+]) {
+  const seed = JSON.parse(await readFile(new URL('../data/' + catalog, import.meta.url), 'utf8'))
+  const active = seed.imports.find(item => item.id === seed.activeImportId)
+  test(catalog + ' 的路由、授权与导入统计一致', () => {
+    const { routes } = seed
+    assert.ok(active)
+    const { stats } = active
+    check({ routes, stats })
+    assert.equal(new Set(routes.map(r => r.id)).size, routes.length)
+    assert.equal(routes.length, stats.logicalRoutes)
+    assert.equal(new Set(routes.map(r => r.path)).size, stats.uniquePaths)
+    const occurrences = routes.reduce((total,r) => total + r.sourceOccurrences.length, 0)
+    assert.equal(occurrences + (stats.excludedWildcards ?? 0), stats.rawRoutes)
+    assert.equal(occurrences - routes.length, stats.exactDuplicates)
+    assert.equal(routes.filter(r => r.requireAuth).length, stats.authRequired)
+    assert.equal(routes.filter(r => r.internal).length, stats.internalRoutes ?? 0)
+    assert.equal(routes.filter(r => !r.requireAuth && !r.internal).length, stats.publicRoutes)
+    assert.equal(routes.filter(r => !r.title).length, stats.emptyTitles)
+  })
+
+  const file = process.env[variable]
+  test('从原始脚本解析 ' + catalog, { skip: file ? false : '未指定 ' + variable }, async () => {
+    const source = await readFile(file, 'utf8')
+    assert.equal(createHash('sha256').update(source).digest('hex'), active.sourceHash,
+      variable + ' 与目录的导入版本不一致')
+    const result = parse(source, { baseUrl: seed.baseUrl })
+    check(result)
+    assert.deepEqual(result.stats, active.stats)
+  })
+}

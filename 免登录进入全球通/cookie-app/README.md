@@ -12,6 +12,8 @@ V2 管理台已提供管理员专用的业务订购工作台，覆盖登录验�
 
 ## 当前架构
 
+[架构地图、状态所有权、决策和治理任务](./docs/architecture.md)
+
 - 前端：React + Vite + TypeScript
 - 后端：Express + TypeScript
 - 主存储：PostgreSQL + Prisma

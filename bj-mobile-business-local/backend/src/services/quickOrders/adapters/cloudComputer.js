@@ -1,7 +1,7 @@
 import { CookieJar } from 'tough-cookie'
 import { parseJsonMaybeBase64, requestWithJar } from '../../../utils/http.js'
 import { QuickOrderError } from '../errors.js'
-import { maskPhone, record, text } from './common.js'
+import { htmlToText, maskPhone, record, text } from './common.js'
 
 const ORIGIN = 'https://mop.bmcc.com.cn'
 const BASE = `${ORIGIN}/mkt_web/`
@@ -23,21 +23,6 @@ function headers(context) {
     'User-Agent': APP_USER_AGENT,
     ...(context.sessionToken && context.headerName ? { [context.headerName]: context.sessionToken } : {}),
   }
-}
-
-function htmlToText(value) {
-  return text(value, 30000)
-    .replace(/<br\s*\/?\s*>/gi, '\n')
-    .replace(/<\/p>|<\/div>|<\/li>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/[ \t]+/g, ' ')
-    .replace(/\n\s+/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
 }
 
 function normalizePayload(value, label, { uncertain = false } = {}) {

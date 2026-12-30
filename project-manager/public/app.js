@@ -1,5 +1,6 @@
 const app = document.querySelector("#app");
 let state = { busy: false, data: null, storage: null, selectedLog: null, selectedStorage: new Set() };
+let refreshTimer = null;
 
 async function api(path, options = {}) {
   const response = await fetch(path, {
@@ -51,6 +52,15 @@ function formatDate(value) {
   return new Date(value).toLocaleString();
 }
 
+function formatDuration(seconds) {
+  if (!Number.isFinite(Number(seconds))) return "-";
+  const total = Math.max(0, Math.floor(Number(seconds)));
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  return days ? `${days}天 ${hours}小时` : hours ? `${hours}小时 ${minutes}分` : `${minutes}分`;
+}
+
 function storageTypeLabel(type) {
   return {
     backup: "备份",
@@ -99,6 +109,7 @@ function shellView() {
         </div>
         <div class="top-actions">
           <button class="secondary" data-action="v2">V2 工作台</button>
+          <a class="push-entry" href="/notifications?from=home">消息推送配置</a>
           <button class="secondary" data-action="refresh">刷新</button>
           <button class="secondary" data-action="start-all">一键启动服务</button>
           <button class="secondary" data-action="restart-all">一键重启服务</button>
@@ -113,6 +124,8 @@ function shellView() {
         <div class="metric"><span>端口监听</span><b>${ports}</b></div>
         <div class="metric"><span>前端构建</span><b>${frontendCount}</b></div>
       </section>
+
+      ${observationPanel(data)}
 
       <section class="project-list">
         ${data.projects.map(projectCard).join("")}
@@ -138,6 +151,41 @@ function shellView() {
           <pre>${escapeHtml(state.selectedLog?.output || data.jobs[0]?.output || "暂无日志")}</pre>
         </article>
       </section>
+    </section>
+  `;
+}
+
+function observationPanel(data) {
+  const host = data.host;
+  if (!host) return "";
+  const healthy = data.projects.filter((project) => project.status === "online" && project.portListening).length;
+  const serviceState = healthy === data.projects.length ? "healthy" : healthy ? "degraded" : "unavailable";
+  const stateText = { healthy: "运行正常", degraded: "部分服务需关注", unavailable: "服务不可用" }[serviceState];
+  const cards = [
+    ["主机 CPU", `${host.cpu?.percent ?? 0}%`, host.cpu?.percent ?? 0, "cpu"],
+    ["内存占用", `${host.memory?.percent ?? 0}%`, host.memory?.percent ?? 0, "memory"],
+    ["磁盘占用", host.disk ? `${host.disk.percent}%` : "不可用", host.disk?.percent ?? 0, "disk"],
+  ];
+  return `
+    <section class="observation-panel">
+      <div class="observation-head">
+        <div>
+          <div class="section-kicker">观测看板</div>
+          <h2>运行环境</h2>
+          <p>${escapeHtml(host.hostname)} · ${escapeHtml(host.platform)} · 采样于 ${formatDate(host.sampledAt)}</p>
+        </div>
+        <div class="observation-state ${serviceState}"><i></i>${stateText}</div>
+      </div>
+      <div class="resource-grid">
+        ${cards.map(([label, value, percent, key]) => `
+          <div class="resource-card">
+            <div class="resource-label"><span>${label}</span><strong>${value}</strong></div>
+            <div class="resource-bar"><span class="${key}" style="width:${Math.min(100, Math.max(0, percent))}%"></span></div>
+          </div>`).join("")}
+        <div class="resource-card resource-detail"><span>系统负载</span><strong>${(host.load || []).join(" / ") || "-"}</strong><small>1 / 5 / 15 分钟</small></div>
+        <div class="resource-card resource-detail"><span>主机运行</span><strong>${formatDuration(host.uptimeSeconds)}</strong><small>${host.cpu?.cores || "-"} 核 CPU</small></div>
+        <div class="resource-card resource-detail"><span>业务服务</span><strong>${healthy} / ${data.projects.length}</strong><small>在线且端口正常</small></div>
+      </div>
     </section>
   `;
 }
@@ -220,6 +268,7 @@ function projectCard(project) {
           <span>前端 <strong>${project.frontendConfigured ? project.distExists ? "已打包" : "无 dist" : "内置/无"}</strong></span>
           <span>运行 <strong>${formatUptime(project.uptime)}</strong></span>
           <span>内存 <strong>${formatBytes(project.memory)}</strong></span>
+          <span>CPU <strong>${project.cpu ?? 0}%</strong></span>
         </div>
       </div>
       <div class="action-groups">
@@ -295,11 +344,18 @@ async function showProjectLogs(projectId) {
 }
 
 function renderRoute() {
+  if (refreshTimer) {
+    clearInterval(refreshTimer);
+    refreshTimer = null;
+  }
   if (location.pathname === "/login") {
     loginView();
     return;
   }
   refresh().catch(() => loginView());
+  refreshTimer = setInterval(() => {
+    if (!state.busy && document.visibilityState !== "hidden") refresh().catch(() => loginView());
+  }, 10000);
 }
 
 document.addEventListener("submit", async (event) => {

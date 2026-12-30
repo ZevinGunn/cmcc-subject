@@ -1,16 +1,18 @@
-import os
 import unittest
+from unittest.mock import patch
 
 from app.upstream import UpstreamClient
 from app.utils import CONFIRM_TEXT
 
-
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tests.fixtures import mock_root
 
 
 class LiveGuardTest(unittest.TestCase):
     def setUp(self):
-        self.client = UpstreamClient(ROOT, live=True)
+        self.client = UpstreamClient(mock_root(self.addCleanup), live=True)
+        guard = patch.object(self.client, "_request", side_effect=AssertionError("禁止外部调用"))
+        guard.start()
+        self.addCleanup(guard.stop)
 
     def test_cookie_payload_is_stored(self):
         res = self.client.set_cookie({"cookie_header": "KSESSIONID=abc; tfstk=def"})

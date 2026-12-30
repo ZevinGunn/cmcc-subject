@@ -7,7 +7,7 @@ process.env.MANAGER_SESSION_SECRET ||= "test-session-secret-at-least-32-bytes";
 
 const { testHelpers } = await import("../server.js");
 
-test("旧版项目工作台不再展示山西移动入口", () => {
-  assert.equal(testHelpers.legacyProjectIds().includes("shanxi"), false);
+test("旧版项目工作台展示晋速办管理入口", () => {
+  assert.equal(testHelpers.legacyProjectIds().includes("shanxi"), true);
   assert.equal(testHelpers.legacyProjectIds().includes("home"), true);
 });

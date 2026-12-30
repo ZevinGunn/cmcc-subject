@@ -26,7 +26,7 @@ const tab=ref('accounts'),pending=ref(''),error=ref(''),notice=ref(''),search=re
 const dialog=ref(null),code=ref(''),consent=ref(false),countdown=ref(0),resolution=ref(null),resConsent=ref(false);
 const attemptAnyway=ref(false);
 const orderChallenge=computed(()=>state.value.challenge?.attemptAnyway===attemptAnyway.value?state.value.challenge:null);
-const loginPhone=ref(''),loginCode=ref(''),loginAgreed=ref(false),loginCountdown=ref(0),sentPhone=ref('');
+const loginPhone=ref(''),loginCode=ref(''),loginAgreed=ref(false),loginCountdown=ref(0),sentPhone=ref(''),loginMode=ref('sms'),simPolling=ref(false);
 const dialogRef=ref(null),codeRef=ref(null);let trigger=null,timer,poll;
 const q=computed(()=>state.value.qualification);
 const product=computed(()=>state.value.product);
@@ -42,9 +42,11 @@ const statuses={success:['办理成功','success'],failed:['未办理成功','da
 function assign(data){if('account' in data){if(dialog.value==='order'&&state.value.accountEpoch&&state.value.accountEpoch!==data.accountEpoch)closeDialog();if(dialog.value==='order'&&state.value.configs&&JSON.stringify(configContext())!==JSON.stringify({id:data.product.id,revision:data.configs?.find(c=>c.id===data.selectedId)?.revision}))closeDialog();if(state.value.challenge?.id!==data.challenge?.id){code.value='';consent.value=false;}state.value=data;countdown.value=data.cooldown||0;loginCountdown.value=data.loginCooldown||0;if(!data.account&&dialog.value&&dialog.value!=='login')closeDialog();}}
 async function run(name,fn){if(pending.value)return;pending.value=name;error.value='';notice.value='';try{await fn();}catch(e){error.value=e.message;await refresh();if(['AUTH_EXPIRED','ACCOUNT_CHANGED','LOGIN_REQUIRED'].includes(e.code)){if(dialog.value)closeDialog();}}finally{pending.value='';if(name==='sms'){await nextTick();codeRef.value?.focus();}}}
 async function refresh(){try{assign(await api('/state'));loaded.value=true;}catch(e){error.value=e.message;loaded.value=true;}}
-async function login(){trigger=document.activeElement;dialog.value='login';error.value='';notice.value='';loginCode.value='';loginAgreed.value=false;await nextTick();dialogRef.value.showModal();}
+async function login(){trigger=document.activeElement;dialog.value='login';error.value='';notice.value='';loginCode.value='';loginAgreed.value=false;loginMode.value='sms';simPolling.value=false;await nextTick();dialogRef.value.showModal();}
 async function openOfficialLogin(){await run('official-login',async()=>{await api('/login/open',{});loginOpened.value=true;notice.value='官方窗口已打开，完成登录后可同步账号。';});}
 async function sendLoginSms(){await run('login-sms',async()=>{sentPhone.value=loginPhone.value;const result=await api('/login/sms',{phone:loginPhone.value,agreed:loginAgreed.value});assign(result);loginCode.value='';if(result.loginRestored){dialogRef.value?.close();dialog.value=null;trigger?.focus();notice.value='账号缓存仍有效，已直接恢复登录，未发送验证码。';}else notice.value='官方已受理登录短信请求，请以手机实际收到为准。';});}
+async function startSimLogin(){await run('sim-start',async()=>{assign(await api('/login/sim/start',{phone:loginPhone.value,agreed:loginAgreed.value}));simPolling.value=true;notice.value='SIM 认证请求已发送，请在本机运营商环境完成确认；系统会在 60 秒内自动查询。';});}
+async function pollSimLogin(){if(!simPolling.value||pending.value||!state.value.simLogin)return;await run('sim-poll',async()=>{const result=await api('/login/sim/poll',{id:state.value.simLogin.id});assign(result);if(result.account){simPolling.value=false;loginPhone.value='';loginOpened.value=false;dialogRef.value?.close();dialog.value=null;trigger?.focus();notice.value='SIM 登录成功，可以查询业务。';}else if(!result.simLogin){simPolling.value=false;notice.value='SIM 认证未完成，请重试或改用短信登录。';}});}
 async function verifyLogin(){await run('login-verify',async()=>{assign(await api('/login/verify',{id:state.value.login.id,code:loginCode.value,agreed:loginAgreed.value}));loginCode.value='';loginPhone.value='';sentPhone.value='';loginOpened.value=false;dialogRef.value?.close();dialog.value=null;trigger?.focus();notice.value='登录成功，可以查询业务。';});}
 async function sync(){await run('sync',async()=>{assign(await api('/login/sync',{}));loginOpened.value=false;closeDialog();loginCode.value='';loginPhone.value='';notice.value='登录已同步，可以查询业务。';});}
 async function query(kind){await run(kind,async()=>{assign(await api('/query/'+kind,{}));notice.value=kind==='business'?'已订业务已更新':'业务内容与资格已更新';});}
@@ -60,7 +62,7 @@ async function openResolve(order){trigger=document.activeElement;resolution.valu
 async function resolve(){await run('resolve',async()=>{assign(await api('/orders/'+resolution.value.id+'/resolve',{confirmed:resConsent.value}));closeDialog();notice.value='已记录人工核查结果';});}
 async function businessAction(path,body,done){await run('business-action',async()=>{assign(await api(path,body));await nextTick();await done?.();if(path==='/unsubscribe/submit'){tab.value='history';notice.value='退订结果已记录，请查看官方受理结果。';}});}
 function download(){const data={orders:state.value.orders,unsubscriptions:state.value.unsubscriptions||[]};const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='晋速办办理记录.json';a.click();URL.revokeObjectURL(url);}
-onMounted(async()=>{await refresh();if(activeSaved.value?.status==='cached')await restoreAccount();timer=setInterval(()=>{if(countdown.value>0)countdown.value--;if(loginCountdown.value>0)loginCountdown.value--;},1000);poll=setInterval(()=>{if(!pending.value)refresh();},5000);});
+onMounted(async()=>{await refresh();if(activeSaved.value?.status==='cached')await restoreAccount();timer=setInterval(()=>{if(countdown.value>0)countdown.value--;if(loginCountdown.value>0)loginCountdown.value--;},1000);poll=setInterval(()=>{if(!pending.value)refresh();if(simPolling.value&&!pending.value)pollSimLogin();},5000);});
 onUnmounted(()=>{clearInterval(timer);clearInterval(poll);});
 </script>
 <template>
@@ -131,7 +133,8 @@ onUnmounted(()=>{clearInterval(timer);clearInterval(poll);});
   <dialog ref="dialogRef" class="modal" aria-labelledby="dialog-title" aria-modal="true" @cancel="['submit','login-verify','login-sms'].includes(pending)?$event.preventDefault():closeDialog()" @click="e=>{if(e.target===dialogRef)closeDialog()}">
    <template v-if="dialog==='login'">
     <div class="modal-header"><h2 id="dialog-title">手机验证码登录</h2><button class="icon-button" aria-label="关闭登录窗口" @click="closeDialog" :disabled="busy"><X :size="20"/></button></div>
-    <form class="modal-body login-form" @submit.prevent="verifyLogin">
+    <div class="login-mode" role="tablist" aria-label="登录方式"><button type="button" :class="{active:loginMode==='sms'}" @click="loginMode='sms'">短信登录</button><button type="button" :class="{active:loginMode==='sim'}" @click="loginMode='sim'">SIM 快捷登录</button></div>
+    <form v-if="loginMode==='sms'" class="modal-body login-form" @submit.prevent="verifyLogin">
      <div v-if="error" class="feedback error" role="alert"><AlertCircle :size="16"/><span>{{error}}</span></div>
      <div v-if="notice" class="feedback" role="status">{{notice}}</div>
      <label for="login-phone">手机号码</label><input id="login-phone" v-model="loginPhone" @input="loginPhone=loginPhone.replace(/\D/g,'').slice(0,11);loginCode=''" type="tel" inputmode="numeric" autocomplete="tel" maxlength="11" placeholder="11 位山西移动号码" :disabled="busy" autofocus/>
@@ -140,6 +143,15 @@ onUnmounted(()=>{clearInterval(timer);clearInterval(poll);});
      <label class="consent"><input v-model="loginAgreed" type="checkbox" :disabled="busy"/><span>我已阅读并同意<a href="https://wap.sx.10086.cn/h/index.html#/xieyi" target="_blank" rel="noopener noreferrer">《山西移动服务协议》</a>和<a href="https://wap.sx.10086.cn/h/index.html#/yinsi" target="_blank" rel="noopener noreferrer">《山西移动隐私政策》</a></span></label>
      <button type="submit" class="button primary full" :disabled="busy||!loginAgreed||!state.login||sentPhone!==loginPhone||loginCode.length!==6"><LoaderCircle v-if="pending==='login-verify'" class="spin" :size="15"/>{{pending==='login-verify'?'登录中…':'登录'}}</button>
     </form>
+    <div v-else class="modal-body login-form">
+     <p class="subtle">使用当前手机卡完成山西移动 SIM 认证，无需输入短信验证码。</p>
+     <div v-if="error" class="feedback error" role="alert"><AlertCircle :size="16"/><span>{{error}}</span></div>
+     <label for="sim-phone">手机号码</label><input id="sim-phone" v-model="loginPhone" @input="loginPhone=loginPhone.replace(/\D/g,'').slice(0,11)" type="tel" inputmode="numeric" autocomplete="tel" maxlength="11" placeholder="11 位山西移动号码" :disabled="busy||simPolling"/>
+     <div v-if="simPolling" class="sim-progress" role="status"><LoaderCircle class="spin" :size="17"/><span>等待 SIM 认证确认…（最多 60 秒）</span></div>
+     <button v-if="!simPolling" type="button" class="button primary full" @click="startSimLogin" :disabled="busy||!loginAgreed||!/^1[3-9]\d{9}$/.test(loginPhone)"><LoaderCircle v-if="pending==='sim-start'" class="spin" :size="15"/>发送 SIM 认证请求</button>
+     <button v-else type="button" class="button secondary full" @click="simPolling=false">停止等待</button>
+     <label class="consent"><input v-model="loginAgreed" type="checkbox" :disabled="busy||simPolling"/><span>我已阅读并同意<a href="https://wap.sx.10086.cn/h/index.html#/xieyi" target="_blank" rel="noopener noreferrer">《山西移动服务协议》</a>和<a href="https://wap.sx.10086.cn/h/index.html#/yinsi" target="_blank" rel="noopener noreferrer">《山西移动隐私政策》</a></span></label>
+    </div>
     <div v-if="!publicMode" class="modal-footer"><button class="text-button" @click="openOfficialLogin" :disabled="busy"><ExternalLink :size="14"/>官方窗口登录</button><button class="button secondary" @click="sync" :disabled="busy">同步官方登录</button></div>
    </template>
    <template v-else-if="dialog==='order'">

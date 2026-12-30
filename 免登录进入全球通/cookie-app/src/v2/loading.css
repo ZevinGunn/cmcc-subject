@@ -1,0 +1,9 @@
+.panel-load-failed { padding: 24px; font-size: 14px; }
+.panel-load-failed h2 { font-weight: 600; }
+.panel-load-failed p { margin: 8px 0; color: #52627a; }
+.panel-load-failed button { color: var(--brand); min-height: 40px; }
+.panel-module { position: relative; }
+.panel-frame-pending { position: relative; }
+
+/* 滑动仅限业务区域，侧栏、顶部工具与滚动锚点保持固定。 */
+.panel-content { overflow-x: clip; }

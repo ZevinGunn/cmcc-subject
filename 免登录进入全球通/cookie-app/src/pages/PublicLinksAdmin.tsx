@@ -1,16 +1,9 @@
+import { copyText } from '@/lib/clipboard'
+import type { BasicApiResponse as ApiResp } from '../../shared/apiResponse'
 import BrandLogo from '@/components/BrandLogo'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { cn } from '@/lib/utils'
-
-type ApiOk<T> = { ok: true; data: T; message?: string; requestId?: string }
-type ApiErr = {
-  ok: false
-  message: string
-  errorCode?: string
-  requestId?: string
-}
-type ApiResp<T> = ApiOk<T> | ApiErr
 
 type PublicLinkSummary = {
   linkId: string
@@ -63,23 +56,6 @@ async function apiFetch(url: string, init?: RequestInit): Promise<Response> {
   return fetch(url, { ...init, headers: new Headers(init?.headers), credentials: 'same-origin' })
 }
 
-async function copyText(text: string): Promise<void> {
-  if (!text) return
-  if (navigator.clipboard && window.isSecureContext) {
-    await navigator.clipboard.writeText(text)
-    return
-  }
-  const textarea = document.createElement('textarea')
-  textarea.value = text
-  textarea.style.position = 'fixed'
-  textarea.style.opacity = '0'
-  document.body.appendChild(textarea)
-  textarea.focus()
-  textarea.select()
-  document.execCommand('copy')
-  document.body.removeChild(textarea)
-}
-
 function formatBeijingDateTime(isoText?: string): string {
   if (!isoText) return '—'
   const date = new Date(isoText)
@@ -96,12 +72,17 @@ function formatBeijingDateTime(isoText?: string): string {
   }).format(date)
 }
 
-export default function PublicLinksAdmin({ embedded = false }: { embedded?: boolean }) {
+export default function PublicLinksAdmin({ embedded = false, refreshVersion = 0 }: { embedded?: boolean; refreshVersion?: number }) {
   const [links, setLinks] = useState<PublicLinkSummary[]>([])
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [accountsByLinkId, setAccountsByLinkId] = useState<Record<string, AccountSummary[]>>({})
   const [openLinkId, setOpenLinkId] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+  const [listReady, setListReady] = useState(false)
+  const [listError, setListError] = useState('')
+  const reading = loading || (!listReady && !listError)
+  const accountReads = useRef(new Set<string>())
+  const [accountErrors, setAccountErrors] = useState<Record<string, string>>({})
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
@@ -109,8 +90,9 @@ export default function PublicLinksAdmin({ embedded = false }: { embedded?: bool
   const [linkFilter, setLinkFilter] = useState('')
   const [pushDraftById, setPushDraftById] = useState<Record<string, PushConfigDraft>>({})
 
-  async function refreshLinks() {
+  const refreshLinks = useCallback(async () => {
     setLoading(true)
+    setListError('')
     setError(null)
     try {
       const res = await apiFetch('/api/accounts/public/links', { method: 'GET' })
@@ -136,7 +118,7 @@ export default function PublicLinksAdmin({ embedded = false }: { embedded?: bool
         }[]
       }>
       if (!r.ok) {
-        setError(r.message || '加载邀请码失败')
+        setListError(r.message || '加载邀请码失败')
         return
       }
       const nextLinks = r.data.links.map((item) => ({
@@ -145,9 +127,11 @@ export default function PublicLinksAdmin({ embedded = false }: { embedded?: bool
         ipUrl: item.ipUrl,
       }))
       setLinks(nextLinks)
+      setListReady(true)
       setPushDraftById((prev) => {
         const next = { ...prev }
         for (const item of nextLinks) {
+          if (embedded && item.linkId === openLinkId && next[item.linkId]) continue
           if (!next[item.linkId]) {
             next[item.linkId] = {
               pushplusToken: '',
@@ -184,35 +168,53 @@ export default function PublicLinksAdmin({ embedded = false }: { embedded?: bool
         prev.filter((id) => nextLinks.some((item) => item.linkId === id)),
       )
     } catch {
-      setError('网络异常，请重试')
+      setListError('网络异常，请重试')
     } finally {
       setLoading(false)
     }
-  }
+  }, [embedded, openLinkId])
 
+  const lastRefresh = useRef<number>()
   useEffect(() => {
+    if (lastRefresh.current === refreshVersion || loading) return
+    lastRefresh.current = refreshVersion
     void refreshLinks()
+  }, [refreshVersion, loading, refreshLinks])
+
+  // 同一个链接的搜索和展开操作共享请求。某个链接失败时不循环重试。
+  const fetchLinkAccounts = useCallback(async (linkId: string) => {
+    if (accountReads.current.has(linkId)) return
+    accountReads.current.add(linkId)
+    setAccountErrors(prev => {
+      if (!prev[linkId]) return prev
+      const next = { ...prev }
+      delete next[linkId]
+      return next
+    })
+    try {
+      const res = await apiFetch(`/api/accounts/public/link/${linkId}/accounts`, { method: 'GET' })
+      const r = (await res.json()) as ApiResp<{ accounts: AccountSummary[] }>
+      if (!r.ok) throw new Error(r.message || '加载账号失败')
+      setAccountsByLinkId(prev => ({ ...prev, [linkId]: r.data.accounts }))
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : '加载账号失败'
+      setAccountErrors(prev => ({ ...prev, [linkId]: message }))
+    } finally {
+      accountReads.current.delete(linkId)
+    }
   }, [])
 
+  const linkScope = useMemo(() => linkFilter ? links.filter(link => link.linkId === linkFilter) : links,
+    [links, linkFilter])
+  const searching = !!phoneTailQuery.trim()
+  const matching = searching && linkScope.some(({ linkId }) => !accountsByLinkId[linkId] && !accountErrors[linkId])
+  const incomplete = searching && linkScope.some(({ linkId }) => accountErrors[linkId])
   useEffect(() => {
-    const query = phoneTailQuery.trim()
-    if (!query) return
-    const pending = links
-      .map((item) => item.linkId)
-      .filter((linkId) => !accountsByLinkId[linkId])
-    if (pending.length === 0) return
-    void Promise.allSettled(pending.map((linkId) => fetchLinkAccounts(linkId)))
-  }, [phoneTailQuery, links, accountsByLinkId])
-
-  async function fetchLinkAccounts(linkId: string) {
-    const res = await apiFetch(`/api/accounts/public/link/${linkId}/accounts`, {
-      method: 'GET',
-    })
-    const r = (await res.json()) as ApiResp<{ accounts: AccountSummary[] }>
-    if (!r.ok) throw new Error(r.message || '加载链接账号失败')
-    setAccountsByLinkId((prev) => ({ ...prev, [linkId]: r.data.accounts }))
-    return r.data.accounts
-  }
+    if (!matching) return
+    for (const { linkId } of linkScope) {
+      if (!accountsByLinkId[linkId] && !accountErrors[linkId]) void fetchLinkAccounts(linkId)
+    }
+  }, [matching, linkScope, accountsByLinkId, accountErrors, fetchLinkAccounts])
 
   function toggleSelected(linkId: string) {
     setSelectedIds((prev) =>
@@ -240,13 +242,9 @@ export default function PublicLinksAdmin({ embedded = false }: { embedded?: bool
   )
 
   const filteredLinks = useMemo(() => {
-    let base = links
-    if (linkFilter) {
-      base = base.filter((link) => link.linkId === linkFilter)
-    }
     const keyword = phoneTailQuery.trim().toLowerCase()
-    if (!normalizedTail && !keyword) return base
-    return base.filter((link) => {
+    if (!normalizedTail && !keyword) return linkScope
+    return linkScope.filter((link) => {
       if (
         keyword &&
         (link.linkId.toLowerCase().includes(keyword) ||
@@ -271,7 +269,7 @@ export default function PublicLinksAdmin({ embedded = false }: { embedded?: bool
         )
       })
     })
-  }, [normalizedTail, phoneTailQuery, linkFilter, links, accountsByLinkId])
+  }, [normalizedTail, phoneTailQuery, linkScope, accountsByLinkId])
 
   const allSelected = useMemo(
     () =>
@@ -459,37 +457,25 @@ export default function PublicLinksAdmin({ embedded = false }: { embedded?: bool
   return (
     <div className={cn('text-zinc-900', embedded ? 'bg-transparent' : 'brand-page min-h-screen')}>
       <div className={cn('mx-auto', embedded ? 'max-w-[1500px]' : 'max-w-6xl px-4 py-8')}>
-        <div className={cn('flex items-center justify-between gap-3', embedded ? 'mb-4' : 'mb-6')}>
-          <div>
-            {!embedded ? <div className="text-sm text-zinc-500">管理后台</div> : null}
-            <h1 className={cn('brand-heading font-semibold', embedded ? 'text-xl' : 'text-2xl')}>
-              {!embedded ? <BrandLogo /> : null}
-              {embedded ? '专属链接' : '邀请码管理'}
-            </h1>
+        {embedded ? <h2 className="sr-only">专属链接列表</h2> : (
+          <div className="mb-6 flex items-center justify-between gap-3">
+            <div>
+              <div className="text-sm text-zinc-500">管理后台</div>
+              <h1 className="brand-heading text-2xl font-semibold"><BrandLogo />邀请码管理</h1>
+            </div>
+            <div className="flex items-center gap-2">
+              <Link to="/" className="rounded-lg bg-zinc-100 px-3 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-200">返回首页</Link>
+              <button type="button" disabled={reading} onClick={() => void refreshLinks()} className="rounded-md bg-zinc-900 px-3 py-2 text-sm font-medium text-white hover:bg-zinc-800">刷新列表</button>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            {!embedded ? (
-              <Link
-                to="/"
-                className="rounded-lg bg-zinc-100 px-3 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-200">
-                返回首页
-              </Link>
-            ) : null}
-            <button
-              type="button"
-              onClick={() => void refreshLinks()}
-              className="rounded-lg bg-zinc-900 px-3 py-2 text-sm font-medium text-white hover:bg-zinc-800">
-              刷新列表
-            </button>
-          </div>
-        </div>
+        )}
 
-        <div className="mb-4 rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm">
+        <div className={cn('mb-4 border border-zinc-200 bg-white p-4', embedded ? 'rounded-md' : 'rounded-2xl shadow-sm')}>
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={linkFilter}
               onChange={(e) => setLinkFilter(e.target.value)}
-              className="h-9 w-56 rounded-lg border border-zinc-200 bg-white px-3 text-sm text-zinc-700 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-200">
+              className="h-9 w-56 max-w-full rounded-md border border-zinc-200 bg-white px-3 text-sm text-zinc-700 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-200">
               <option value="">全部邀请码</option>
               {links.map((link) => (
                 <option key={link.linkId} value={link.linkId}>
@@ -501,10 +487,11 @@ export default function PublicLinksAdmin({ embedded = false }: { embedded?: bool
               value={phoneTailQuery}
               onChange={(e) => setPhoneTailQuery(e.target.value)}
               placeholder="搜索邀请码、手机号尾号、备注或服务地址"
-              className="h-9 w-72 rounded-lg border border-zinc-200 bg-white px-3 text-sm text-zinc-700 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-200"
+              className="h-9 w-72 max-w-full rounded-md border border-zinc-200 bg-white px-3 text-sm text-zinc-700 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-200"
             />
             <button
               type="button"
+              disabled={!filteredLinks.length || matching}
               onClick={toggleSelectAll}
               className="rounded-lg bg-zinc-100 px-3 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-200">
               {allSelected ? '取消全选' : '全选'}
@@ -545,21 +532,32 @@ export default function PublicLinksAdmin({ embedded = false }: { embedded?: bool
               )}>
               {busyAction === 'delete' ? '处理中' : '批量失效处理'}
             </button>
-            <div className="ml-auto text-sm text-zinc-500">
-              已选择 {selectedIds.length} / {filteredLinks.length}
+            <div role="status" className="ml-auto text-sm text-zinc-500">
+              {listReady && <>已选择 {selectedIds.length} / {matching || incomplete ? '—' : filteredLinks.length}</>}
+              {reading ? (listReady ? ' · 刷新中' : '正在读取专属链接…') : matching && ' · 正在匹配关联账号…'}
             </div>
           </div>
           <div className="mt-2 text-xs text-zinc-500">
             支持按邀请码、账号手机号尾号、备注或服务地址筛选。输入搜索词时会自动加载关联账号用于匹配。
           </div>
+          {listError && <div role="alert" className="mt-3 text-sm text-red-600">
+            {listError}{listReady && '，已保留上次读取的链接。'}
+            <button type="button" className="ml-2 underline" onClick={() => void refreshLinks()}>重试</button>
+          </div>}
+          {incomplete && <div role="alert" className="mt-3 text-sm text-amber-700">
+            部分关联账号未能读取，搜索结果可能不完整。
+            <button type="button" className="ml-2 underline"
+              onClick={() => linkScope.forEach(({ linkId }) => { if (accountErrors[linkId]) void fetchLinkAccounts(linkId) })}>重新匹配</button>
+          </div>}
           {error ? <div className="mt-3 text-sm text-red-600">{error}</div> : null}
           {success ? <div className="mt-3 text-sm text-emerald-700">{success}</div> : null}
         </div>
 
-        <div className="rounded-2xl border border-zinc-200 bg-white shadow-sm">
-          <div className="overflow-x-auto">
-            <table className="min-w-full text-left text-sm">
-              <thead className="bg-zinc-50 text-zinc-600">
+        <div className={cn('border border-zinc-200 bg-white', embedded ? 'rounded-md' : 'rounded-2xl shadow-sm')}>
+          <div className="overflow-x-auto" role="region" aria-label="专属链接列表" tabIndex={0}>
+            <table className="w-full min-w-[1100px] table-fixed text-left text-sm">
+              <colgroup><col className="w-16" /><col className="w-60" /><col className="w-20" /><col className="w-36" /><col className="w-36" /><col /></colgroup>
+              <thead className="whitespace-nowrap bg-zinc-50 text-zinc-600">
                 <tr>
                   <th className="px-4 py-3 font-medium">选择</th>
                   <th className="px-4 py-3 font-medium">链接</th>
@@ -569,7 +567,7 @@ export default function PublicLinksAdmin({ embedded = false }: { embedded?: bool
                   <th className="px-4 py-3 font-medium">操作</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-zinc-200">
+              <tbody aria-busy={reading || matching} className="divide-y divide-zinc-200">
                 {filteredLinks.map((item) => {
                   const selected = selectedIds.includes(item.linkId)
                   const open = openLinkId === item.linkId
@@ -597,7 +595,7 @@ export default function PublicLinksAdmin({ embedded = false }: { embedded?: bool
                         />
                       </td>
                       <td className="px-4 py-3">
-                        <div className="font-medium">{item.linkId}</div>
+                        <div className="break-all font-medium">{item.linkId}</div>
                         <div className="mt-1 break-all text-xs text-zinc-500">{item.url}</div>
                         <div className="mt-1 text-xs text-zinc-500">
                           推送: {item.pushplusBound ? (item.pushplusEnabled ? '已启用' : '已绑定未启用') : '未绑定'}
@@ -637,10 +635,7 @@ export default function PublicLinksAdmin({ embedded = false }: { embedded?: bool
                                 return
                               }
                               setOpenLinkId(item.linkId)
-                              await fetchLinkAccounts(item.linkId).catch((e: unknown) => {
-                                const msg = e instanceof Error ? e.message : '加载账号失败'
-                                setError(msg)
-                              })
+                              await fetchLinkAccounts(item.linkId)
                             }}
                             className="rounded-md bg-blue-50 px-2 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100">
                             {open ? '收起账号' : '查看账号'}
@@ -829,8 +824,14 @@ export default function PublicLinksAdmin({ embedded = false }: { embedded?: bool
                                 {busyAction === `push:${item.linkId}` ? '保存中' : '保存推送配置'}
                               </button>
                             </div>
-                            {accounts.length === 0 ? (
-                              <div className="text-xs text-zinc-500">暂无关联账号</div>
+                            {accountErrors[item.linkId] && <div role="alert" className="text-xs text-rose-700">
+                              {accountErrors[item.linkId]}
+                              <button type="button" className="ml-2 underline" onClick={() => void fetchLinkAccounts(item.linkId)}>重试</button>
+                            </div>}
+                            {!accountsByLinkId[item.linkId] ? (
+                              !accountErrors[item.linkId] && <div role="status" className="text-xs text-zinc-500">正在读取关联账号…</div>
+                            ) : accounts.length === 0 ? (
+                              !accountErrors[item.linkId] && <div className="text-xs text-zinc-500">暂无关联账号</div>
                             ) : (
                               accounts.map((account) => (
                                 <div
@@ -861,10 +862,10 @@ export default function PublicLinksAdmin({ embedded = false }: { embedded?: bool
                     </tr>
                   )
                 })}
-                {filteredLinks.length === 0 && !loading ? (
+                {listReady && !reading && !listError && !matching && !incomplete && filteredLinks.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="px-4 py-10 text-center text-sm text-zinc-500">
-                      {normalizedTail ? '未找到匹配该手机尾号的邀请码' : '暂无邀请码'}
+                      {searching || linkFilter ? '没有匹配的邀请记录' : '暂无邀请码'}
                     </td>
                   </tr>
                 ) : null}

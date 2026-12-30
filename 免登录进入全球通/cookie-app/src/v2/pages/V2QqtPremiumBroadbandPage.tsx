@@ -1,3 +1,4 @@
+import { broadbandErrorDialog } from '../lib/operationFailure'
 import PhoneInput from '@/components/PhoneInput'
 import {
   AlertTriangle,
@@ -18,7 +19,6 @@ import MessageDialog, { type MessageDialogState } from '@/components/MessageDial
 import { cn } from '@/lib/utils'
 import V2OrderResponseDetails, { orderFailureResponse } from '../components/V2OrderResponseDetails'
 import V2SearchableAccountSelect from '../components/V2SearchableAccountSelect'
-import { ApiClientError } from '../lib/api'
 import type { BusinessOrderAccount } from '../lib/businessOrderApi'
 import {
   createBmccActivityOrder,
@@ -32,7 +32,9 @@ import {
   checkQqtPremiumBroadband,
   createQqtPremiumBroadbandSession,
   deleteQqtPremiumBroadbandSession,
+  sendQqtPremiumBroadbandSms,
   submitQqtPremiumBroadband,
+  verifyQqtPremiumBroadbandSms,
   type QqtPremiumBroadbandSession,
 } from '../lib/qqtPremiumBroadbandOrderApi'
 
@@ -75,18 +77,6 @@ function localDate(offsetDays = 0): string {
   return new Date(value.getTime() - offset).toISOString().slice(0, 10)
 }
 
-function messageFor(error: unknown): MessageDialogState {
-  if (error instanceof ApiClientError) {
-    return {
-      type: 'error',
-      title: '操作失败',
-      message: error.requestId ? `${error.message}（请求 ${error.requestId}）` : error.message,
-      errorCode: error.errorCode,
-    }
-  }
-  return { type: 'error', title: '操作失败', message: error instanceof Error ? error.message : '请求失败' }
-}
-
 function inputClass(): string {
   return 'h-10 w-full rounded-md border border-zinc-300 bg-white px-3 text-sm text-zinc-950 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100 disabled:bg-zinc-100 disabled:text-zinc-500'
 }
@@ -123,6 +113,7 @@ export default function V2QqtPremiumBroadbandPage({
   const [form, setForm] = useState<FormState>(EMPTY_FORM)
   const [acceptedProtocol, setAcceptedProtocol] = useState(false)
   const [confirmationText, setConfirmationText] = useState('')
+  const [orderSmsCode, setOrderSmsCode] = useState('')
   const [busy, setBusy] = useState('')
   const [message, setMessage] = useState<MessageDialogState>()
 
@@ -140,6 +131,7 @@ export default function V2QqtPremiumBroadbandPage({
     setForm(EMPTY_FORM)
     setAcceptedProtocol(false)
     setConfirmationText('')
+    setOrderSmsCode('')
   }
 
   async function start() {
@@ -150,7 +142,7 @@ export default function V2QqtPremiumBroadbandPage({
       setLoginSession(next)
       if (next.stage === 'logged_in') await initializeBroadband(next)
     } catch (error) {
-      setMessage(messageFor(error))
+      setMessage(broadbandErrorDialog(error))
     } finally {
       setBusy('')
     }
@@ -163,7 +155,7 @@ export default function V2QqtPremiumBroadbandPage({
       setLoginSession(await refreshBmccActivityCaptcha(loginSession.id))
       setCaptcha('')
     } catch (error) {
-      setMessage(messageFor(error))
+      setMessage(broadbandErrorDialog(error))
     } finally {
       setBusy('')
     }
@@ -180,7 +172,7 @@ export default function V2QqtPremiumBroadbandPage({
       setLoginDeadline(current + next.loginSmsCooldownSeconds * 1000)
       setMessage({ type: 'success', title: '登录验证码已发送', message: `验证码已发送至 ${next.maskedPhone}` })
     } catch (error) {
-      setMessage(messageFor(error))
+      setMessage(broadbandErrorDialog(error))
     } finally {
       setBusy('')
     }
@@ -195,7 +187,7 @@ export default function V2QqtPremiumBroadbandPage({
       setLoginCode('')
       await initializeBroadband(next)
     } catch (error) {
-      setMessage(messageFor(error))
+      setMessage(broadbandErrorDialog(error))
     } finally {
       setBusy('')
     }
@@ -207,7 +199,7 @@ export default function V2QqtPremiumBroadbandPage({
     try {
       await initializeBroadband(loginSession)
     } catch (error) {
-      setMessage(messageFor(error))
+      setMessage(broadbandErrorDialog(error))
     } finally {
       setBusy('')
     }
@@ -219,7 +211,7 @@ export default function V2QqtPremiumBroadbandPage({
     try {
       setSession(await checkQqtPremiumBroadband(session.id))
     } catch (error) {
-      setMessage(messageFor(error))
+      setMessage(broadbandErrorDialog(error))
     } finally {
       setBusy('')
     }
@@ -238,6 +230,7 @@ export default function V2QqtPremiumBroadbandPage({
     setForm(EMPTY_FORM)
     setAcceptedProtocol(false)
     setConfirmationText('')
+    setOrderSmsCode('')
     setMessage(undefined)
   }
 
@@ -268,6 +261,9 @@ export default function V2QqtPremiumBroadbandPage({
       })
       setSession(next)
       const result = next.lastResult
+      if (next.stage === 'sms_required') {
+        setMessage({ type: 'info', title: '需要短信确认', message: '提交接口已返回短信校验要求，请发送并填写最新验证码。' })
+      }
       if (result) {
         setMessage({
           type: result.success ? 'success' : result.uncertain ? 'info' : 'error',
@@ -291,7 +287,37 @@ export default function V2QqtPremiumBroadbandPage({
           response: failure.response,
         },
       } : current)
-      setMessage(messageFor(error))
+      setMessage(broadbandErrorDialog(error))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function sendOrderSms() {
+    if (!session || busy || session.stage !== 'sms_required' || (session.sms?.cooldownSeconds || 0) > 0) return
+    setBusy('order-sms')
+    try {
+      const next = await sendQqtPremiumBroadbandSms(session.id)
+      setSession(next)
+      setMessage({ type: next.sms?.sent ? 'success' : 'error', title: next.sms?.sent ? '订购验证码已发送' : '短信发送失败', message: next.sms?.message || `验证码接口已返回，请查看具体响应${next.maskedPhone ? `（${next.maskedPhone}）` : ''}` })
+    } catch (error) {
+      setMessage(broadbandErrorDialog(error))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function verifyOrderSms() {
+    if (!session || busy || session.stage !== 'sms_required' || !/^\d{4,8}$/.test(orderSmsCode)) return
+    setBusy('order-sms-verify')
+    try {
+      const next = await verifyQqtPremiumBroadbandSms(session.id, orderSmsCode)
+      setSession(next)
+      setOrderSmsCode('')
+      const result = next.lastResult
+      if (result) setMessage({ type: result.success ? 'success' : result.uncertain ? 'info' : 'error', title: result.success ? '短信确认成功' : result.uncertain ? '提交结果待确认' : '短信确认失败', message: result.message, errorCode: result.success ? undefined : result.code })
+    } catch (error) {
+      setMessage(broadbandErrorDialog(error))
     } finally {
       setBusy('')
     }
@@ -340,7 +366,7 @@ export default function V2QqtPremiumBroadbandPage({
 
       <div className="grid grid-cols-4 border-y border-zinc-200 bg-white text-center text-[11px] text-zinc-500">
         {['选择账号', '北京移动登录', '填写装机信息', '提交结果'].map((label, index) => {
-          const activeIndex = session?.stage === 'finished' ? 3 : session ? 2 : loginSession ? 1 : 0
+          const activeIndex = session?.stage === 'finished' || session?.stage === 'sms_required' ? 3 : session ? 2 : loginSession ? 1 : 0
           return <div key={label} className={cn('border-r border-zinc-100 px-1 py-2.5 last:border-r-0', activeIndex > index ? 'font-semibold text-emerald-700' : activeIndex === index ? 'font-semibold text-zinc-950' : '')}>{label}</div>
         })}
       </div>
@@ -385,7 +411,7 @@ export default function V2QqtPremiumBroadbandPage({
         </section>
       ) : null}
 
-      {session && session.stage !== 'finished' ? (
+      {session && ['ready', 'checked'].includes(session.stage) ? (
         <>
           <section className="border-y border-zinc-200 bg-white px-4 py-5 sm:px-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -428,6 +454,19 @@ export default function V2QqtPremiumBroadbandPage({
             <details className="mt-3 border-t border-zinc-100 pt-3 text-xs leading-6 text-zinc-600"><summary className="flex min-h-8 cursor-pointer list-none items-center gap-2 font-medium text-zinc-800"><FileCheck2 className="h-4 w-4" />业务规则摘要</summary><p className="mt-2">合约期 24 个月；维持全球通等级期间享受千兆宽带。若不再承诺全球通等级，次月起宽带月使用费按 40 元收取，带宽恢复至 300M。最终资格、资费、生效和装机规则以上游实时响应及正式协议为准。</p></details>
           </section>
         </>
+      ) : null}
+
+      {session?.stage === 'sms_required' ? (
+        <section className="border-y border-amber-200 bg-amber-50 px-4 py-5 sm:px-5">
+          <div className="flex items-start gap-2"><ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" /><div><h3 className="text-sm font-semibold text-zinc-950">短信确认订购</h3><p className="mt-1 text-xs leading-5 text-zinc-700">提交接口已返回短信校验要求。请向办理号码发送验证码，填写最新验证码后确认订购。</p></div></div>
+          <div className="mt-4 grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-end">
+            <label className="space-y-1.5"><span className="text-xs font-medium text-zinc-700">订购短信验证码</span><input value={orderSmsCode} onChange={(event) => setOrderSmsCode(event.target.value.replace(/\D/g, '').slice(0, 8))} inputMode="numeric" autoComplete="one-time-code" placeholder="请输入短信验证码" className={inputClass()} /></label>
+            <button type="button" disabled={Boolean(busy) || (session.sms?.cooldownSeconds || 0) > 0} onClick={() => void sendOrderSms()} className="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-amber-300 bg-white px-3 text-sm font-semibold text-amber-900 disabled:opacity-50">{busy === 'order-sms' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}{session.sms?.cooldownSeconds ? `${session.sms.cooldownSeconds}s` : '发送验证码'}</button>
+            <button type="button" disabled={Boolean(busy) || !session.sms?.sent || !/^\d{4,8}$/.test(orderSmsCode)} onClick={() => void verifyOrderSms()} className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-zinc-950 px-4 text-sm font-semibold text-white disabled:opacity-50">{busy === 'order-sms-verify' ? <Loader2 className="h-4 w-4 animate-spin" /> : <LockKeyhole className="h-4 w-4" />}确认订购</button>
+          </div>
+          {session.sms?.indexResponse ? <V2OrderResponseDetails response={session.sms.indexResponse} title="短信校验初始化响应" /> : null}
+          {session.sms?.sendResponse ? <V2OrderResponseDetails response={session.sms.sendResponse} title="短信发送接口具体响应" /> : null}
+        </section>
       ) : null}
 
       {result ? (

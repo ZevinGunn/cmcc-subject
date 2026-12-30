@@ -1,7 +1,12 @@
+import { computeActivationCookieValidity, parseActivationPayload } from '../../shared/accountActivation.js'
+import { scheduleNeedsSspid } from '../../shared/taskSchedule.js'
+import { usesCloudLogin } from '../../shared/loginPreference.js'
+import { shouldPersistInvalidFromActivateFailure } from './homeCheck.js'
 import { ensureYunpanGlobalToken } from './yunpanSso.js'
 import { executeGlobalTelecomDaily } from './globalTelecomDailyAccount.js'
 import { isGlobalDailyScheduleDue } from './globalTelecomDaily.js'
-import { maintainCredentialChannels, type CredentialMaintenanceResult } from './credentialMaintenance.js'
+import { maintainCredentialChannels, permissionDenied, safeFailure, type CredentialMaintenanceResult } from './credentialMaintenance.js'
+import { channelTotals, type Checks } from '../../shared/maintenance.js'
 import crypto from 'node:crypto'
 import type { BatchTask, BatchTaskItem, TaskSchedule } from '@prisma/client'
 import { Prisma } from '@prisma/client'
@@ -32,6 +37,7 @@ import { currentQqtActivitySignState, verifyQqtActivityState } from './qqtActivi
 import { logEvent } from './logStore.js'
 import { getPrisma } from './prisma.js'
 import { pushPlusSend } from './pushplus.js'
+import { decryptJson, encryptJson } from './cryptoBox.js'
 import { withKeyLock } from './taskGuards.js'
 import { withWedActivityLock } from './wedActivityLock.js'
 import {
@@ -55,6 +61,7 @@ import {
 } from './wedRecharge.js'
 import {
   exchange10086CookieToCmccApp,
+  exchangeAppTokenToActivityCookie,
   inspectSessionCapabilities,
   refreshHlwhdActivitySession,
 } from './cmccSessionBridge.js'
@@ -112,6 +119,7 @@ export type BatchTaskSummary = {
   successCount: number
   failedCount: number
   skippedCount: number
+  channels?: ReturnType<typeof channelTotals>
   currentLabel?: string
   message?: string
   startedAt?: string
@@ -168,6 +176,12 @@ type CreateTaskArgs = {
   forceDaily?: boolean
 }
 
+type SensitiveWedRechargeTaskParams = {
+  wedRecharge?: {
+    appTokenLogin?: WedRechargeAppTokenLoginInput
+  }
+}
+
 type WedRechargeAppTokenLoginInput = {
   jwtToken?: string | null
   token?: string
@@ -192,6 +206,11 @@ type ExecuteResult = {
 const activeRunners = new Set<string>()
 const cancelRequestedTasks = new Set<string>()
 let schedulerStarted = false
+let lastSchedulerTick = 0
+
+export function schedulerHealth() {
+  return { started: schedulerStarted, lastTick: lastSchedulerTick || null }
+}
 let schedulerTimer: NodeJS.Timeout | null = null
 const smsExpiryReminderAt = new Map<string, number>()
 let lastAutoMaintenanceKey: string | null = null
@@ -414,8 +433,33 @@ function encodeWedRechargeParams(args?: CreateTaskArgs['wedRecharge']): string |
   return JSON.stringify({
     activityId: String(args.activityId || '').trim() || undefined,
     autoTaskList: true,
-    useAppToken: false,
+    useAppToken: args.useAppToken === true,
   })
+}
+
+function encodeSensitiveTaskParams(args: CreateTaskArgs): string | undefined {
+  const appTokenLogin = args.wedRecharge?.appTokenLogin
+  if (!args.wedRecharge?.useAppToken || !appTokenLogin) return undefined
+  return encryptJson({
+    wedRecharge: {
+      appTokenLogin,
+    },
+  } satisfies SensitiveWedRechargeTaskParams)
+}
+
+function decodeSensitiveTaskParams(text?: string | null): SensitiveWedRechargeTaskParams {
+  if (!text) return {}
+  try {
+    const parsed = decryptJson<unknown>(text)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const wedRecharge = (parsed as Record<string, unknown>).wedRecharge
+    if (!wedRecharge || typeof wedRecharge !== 'object' || Array.isArray(wedRecharge)) return {}
+    const appTokenLogin = (wedRecharge as Record<string, unknown>).appTokenLogin
+    if (!appTokenLogin || typeof appTokenLogin !== 'object' || Array.isArray(appTokenLogin)) return {}
+    return { wedRecharge: { appTokenLogin: appTokenLogin as WedRechargeAppTokenLoginInput } }
+  } catch {
+    return {}
+  }
 }
 
 function encodeRefreshAndSignParams(args: CreateTaskArgs): string | undefined {
@@ -447,11 +491,22 @@ function parseRefreshAndSignParams(text?: string | null): {
   }
 }
 
-function parseWedRechargeParams(text?: string | null): {
+function parseWedRechargeParams(
+  text?: string | null,
+  sensitive?: SensitiveWedRechargeTaskParams,
+): {
   activityId?: string
   autoTaskList: boolean
+  useAppToken: boolean
+  appTokenLogin?: WedRechargeAppTokenLoginInput
 } {
-  if (!text) return { autoTaskList: true }
+  if (!text) {
+    return {
+      autoTaskList: true,
+      useAppToken: Boolean(sensitive?.wedRecharge?.appTokenLogin),
+      appTokenLogin: sensitive?.wedRecharge?.appTokenLogin,
+    }
+  }
   try {
     const parsed = JSON.parse(text) as Record<string, unknown>
     return {
@@ -460,9 +515,15 @@ function parseWedRechargeParams(text?: string | null): {
           ? parsed.activityId.trim()
           : undefined,
       autoTaskList: true,
+      useAppToken: parsed.useAppToken === true,
+      appTokenLogin: sensitive?.wedRecharge?.appTokenLogin,
     }
   } catch {
-    return { autoTaskList: true }
+    return {
+      autoTaskList: true,
+      useAppToken: Boolean(sensitive?.wedRecharge?.appTokenLogin),
+      appTokenLogin: sensitive?.wedRecharge?.appTokenLogin,
+    }
   }
 }
 
@@ -577,63 +638,6 @@ async function finalizeStaleActiveTasks(): Promise<void> {
   }
 }
 
-function parseActivationPayload(text: string): Record<string, unknown> | undefined {
-  if (!text) return undefined
-  try {
-    const parsed = JSON.parse(text) as unknown
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
-    return parsed as Record<string, unknown>
-  } catch {
-    return undefined
-  }
-}
-
-function computeActivationCookieValidity(
-  payload?: Record<string, unknown>,
-): boolean | null {
-  if (!payload) return null
-  const status = payload.status
-  const resultStatus =
-    payload.resultStatus && typeof payload.resultStatus === 'object'
-      ? (payload.resultStatus as Record<string, unknown>).resultCode
-      : undefined
-  const dataResult =
-    payload.data && typeof payload.data === 'object'
-      ? (payload.data as Record<string, unknown>).resultCode
-      : undefined
-  const statusOk = status === 0 || status === '0'
-  const resultOk = resultStatus === 0 || resultStatus === '0'
-  const dataOk = dataResult === '0000'
-  if (statusOk || resultOk || dataOk) return true
-  const statusKnown =
-    status !== undefined || resultStatus !== undefined || dataResult !== undefined
-  return statusKnown ? false : null
-}
-
-function shouldPersistInvalidFromActivateFailure(args: {
-  status?: string | number
-  message?: string
-}): boolean {
-  const statusNum =
-    typeof args.status === 'number'
-      ? args.status
-      : Number.parseInt(String(args.status || ''), 10)
-  if (Number.isFinite(statusNum) && [401, 403, 410].includes(statusNum)) {
-    return true
-  }
-  const text = String(args.message || '').toLowerCase()
-  if (!text) return false
-  return (
-    text.includes('csrf') ||
-    text.includes('cookie') ||
-    text.includes('失效') ||
-    text.includes('未登录') ||
-    text.includes('登录态') ||
-    text.includes('鉴权') ||
-    text.includes('newhome 未返回 csrf-token')
-  )
-}
-
 type TaskSummaryItem = Pick<
   BatchTaskItem,
   'id' | 'accountId' | 'accountLabel' | 'orderIndex' | 'status' | 'startedAt' | 'finishedAt'
@@ -657,6 +661,7 @@ function toTaskSummary(
     successCount: task.successCount,
     failedCount: task.failedCount,
     skippedCount: task.skippedCount,
+    channels: task.type === 'ck_maintenance' ? channelTotals(task.items) : undefined,
     currentLabel: task.currentLabel ?? undefined,
     message: task.message ?? undefined,
     startedAt: task.startedAt?.toISOString(),
@@ -756,8 +761,35 @@ async function resolveScopeAccounts(args: {
   return filterRunnable(accounts.filter((item) => accountSet.has(item.id)))
 }
 
-async function prepareWedRechargeCookieForRecord(rec: AccountRecord): Promise<string> {
+async function prepareWedRechargeCookieForRecord(
+  rec: AccountRecord,
+  params?: ReturnType<typeof parseWedRechargeParams>,
+): Promise<string> {
   if (!rec.cookie) throw new Error('暂无 CK，无法执行周三拼图')
+  if (params?.useAppToken) {
+    const appTokenLogin = params.appTokenLogin
+    if (!appTokenLogin) throw new Error('已启用 appToken 置换，但任务中缺少加密的 appTokenLogin 参数')
+    const exchanged = await exchangeAppTokenToActivityCookie({
+      cookie: rec.cookie,
+      token: appTokenLogin.token || appTokenLogin.appToken,
+      postBody: appTokenLogin.postBody,
+      jwtToken: appTokenLogin.jwtToken,
+      sid: appTokenLogin.sid,
+      loginUrl: appTokenLogin.loginUrl,
+      activityUrl: appTokenLogin.activityUrl,
+      provinceCode: appTokenLogin.provinceCode,
+      cityCode: appTokenLogin.cityCode,
+      userCheckId: appTokenLogin.userCheckId,
+      carrierOperator: appTokenLogin.carrierOperator,
+      appVersionCode: appTokenLogin.appVersionCode,
+      took: appTokenLogin.took,
+    })
+    if (!exchanged.ok || !exchanged.cookie) {
+      throw new Error(exchanged.message || '周三 appck 置换失败')
+    }
+    await setAccountWedRechargeCookie({ id: rec.id, cookie: exchanged.cookie })
+    return exchanged.cookie
+  }
   const session = await prepareWedRechargeSession({
     cookie: rec.cookie,
     forceRefresh: true,
@@ -791,7 +823,7 @@ async function ensureFreshCookie(args: {
   return {
     ok: true,
     cookie: usable.cookie,
-    message: usable.message || (usable.recoveredByYunpan ? '云盘已换取 10086 CK' : 'CK 校验通过'),
+    message: usable.message || (usable.recoveredByYunpan ? '已通过全球通 SSO 换取 10086 CK' : 'CK 校验通过'),
   }
 }
 
@@ -827,6 +859,7 @@ async function ensureActivatedCookie(
   )
   if (!activated.ok || !activated.encrypted || typeof activated.decrypted !== 'string') {
     if (
+      !permissionDenied(activated.message, Number(activated.status)) &&
       shouldRecover10086CookieByYunpan(activeRec) &&
       shouldPersistInvalidFromActivateFailure({
         status: activated.status,
@@ -854,7 +887,7 @@ async function ensureActivatedCookie(
         activeRec.newHomeUrl,
       )
       if (!activated.ok || !activated.encrypted || typeof activated.decrypted !== 'string') {
-        return { ok: false, message: activated.message || '云盘已换取 10086 CK，但激活仍失败' }
+        return { ok: false, message: activated.message || '已通过全球通 SSO 换取 10086 CK，但激活仍失败' }
       }
     } else {
       return { ok: false, message: activated.message || '激活 CK 失败' }
@@ -891,14 +924,14 @@ async function ensureActivatedCookie(
         activeRec.newHomeUrl,
       )
       if (!retry.ok || !retry.encrypted || typeof retry.decrypted !== 'string') {
-        return { ok: false, message: retry.message || '云盘已换取 10086 CK，但激活仍失败' }
+        return { ok: false, message: retry.message || '已通过全球通 SSO 换取 10086 CK，但激活仍失败' }
       }
       const retryActivationInfo = parseActivationPayload(retry.decrypted)
       if (retryActivationInfo) {
         await setAccountActivationInfo({ id: rec.id, activationInfo: retryActivationInfo })
       }
       if (computeActivationCookieValidity(retryActivationInfo) === false) {
-        return { ok: false, message: '云盘已换取 10086 CK，但激活仍显示 CK 失效' }
+        return { ok: false, message: '已通过全球通 SSO 换取 10086 CK，但激活仍显示 CK 失效' }
       }
       activated = retry
       cookie = retry.cookie || recovered.cookie
@@ -920,7 +953,7 @@ async function ensureQqtToken(args: {
 }): Promise<{ ok: boolean; accessToken?: string; cookie?: string; message: string }> {
   const windowMin = getValidityWindowMin()
   let latest = args.rec
-  if (latest.yunpanSession) {
+  if (usesCloudLogin(latest)) {
     try {
       latest = await ensureYunpanGlobalToken(latest, args.allowRecentSkip === false)
       return { ok: true, accessToken: latest.qqtAccessToken, cookie: '', message: '全球通 Token 已就绪' }
@@ -929,14 +962,6 @@ async function ensureQqtToken(args: {
     }
   }
   let cmccCookie = args.cookie || latest.cookie
-  if (!cmccCookie && latest.yunpanSession) {
-    const refreshed = await ensureFreshCookie({ rec: latest, allowRecentSkip: false })
-    if (!refreshed.ok || !refreshed.cookie) {
-      return { ok: false, message: refreshed.message }
-    }
-    cmccCookie = refreshed.cookie
-    latest = (await getAccountById(latest.id)) ?? latest
-  }
   if (!cmccCookie && latest.qqtAccessToken) {
     return {
       ok: true,
@@ -945,7 +970,7 @@ async function ensureQqtToken(args: {
       message: '暂无 CK，沿用缓存 Token',
     }
   }
-  if (!args.skipCookieRefresh && (cmccCookie || latest.yunpanSession)) {
+  if (!args.skipCookieRefresh && (cmccCookie || usesCloudLogin(latest))) {
     const refreshed = await ensureFreshCookie({ rec: latest, allowRecentSkip: args.allowRecentSkip })
     if (!refreshed.ok || !refreshed.cookie) {
       return { ok: false, message: refreshed.message }
@@ -1033,7 +1058,7 @@ async function executeRefresh(
     if (!rec) {
       return { status: 'failed', message: '账号不存在' }
     }
-    if (rec.yunpanSession && !opts?.skipQqtToken) {
+    if (usesCloudLogin(rec) && !opts?.skipQqtToken) {
       const result = await ensureQqtToken({ rec, allowRecentSkip: false })
       await markDaily({ accountId, taskType: 'qqt_token', status: result.ok ? 'success' : 'failed', message: result.message })
       return { status: result.ok ? 'success' : 'failed', message: result.message }
@@ -1151,7 +1176,7 @@ async function executeSign(
     }
     const latest = (await getAccountById(accountId)) ?? rec
     const signResp = await qqtSign({
-      cmccCookie: latest.yunpanSession ? '' : token.cookie || latest.cookie || '',
+      cmccCookie: usesCloudLogin(latest) ? '' : token.cookie || latest.cookie || '',
       requestHeaders: latest.requestHeaders,
       sspid,
       accessToken: token.accessToken,
@@ -1240,7 +1265,7 @@ async function executeYunpanActivate(accountId: string): Promise<ExecuteResult> 
     const rec = await getAccountById(accountId)
     if (!rec) return { status: 'failed', message: '账号不存在' }
     if (rec.disabledAt) return { status: 'skipped', message: '账号已禁用' }
-    if (!rec.yunpanSession) return { status: 'skipped', message: '非云盘登录账号，已跳过' }
+    if (!usesCloudLogin(rec)) return { status: 'skipped', message: '非云盘登录账号，已跳过' }
     const result = await ensureQqtToken({ rec, allowRecentSkip: false })
     return { status: result.ok ? 'success' : 'failed', message: result.message }
   })
@@ -1252,23 +1277,21 @@ async function executeCookieMaintenance(accountId: string): Promise<ExecuteResul
     if (!rec) return { status: 'failed', message: '账号不存在' }
     if (rec.disabledAt) return { status: 'skipped', message: '账号已禁用，已跳过' }
     return maintainCredentialChannels({
-      hasYunpan: Boolean(rec.yunpanSession),
+      hasYunpan: Boolean(usesCloudLogin(rec)),
       maintainYunpan: async () => {
         const result = await ensureQqtToken({ rec, allowRecentSkip: false })
         if (result.ok) return { status: 'success', message: '云盘 CK 有效，全球通 Token 已维护' }
         const latest = await getAccountById(accountId)
-        if (latest?.yunpanSession?.checkedAt && !latest.yunpanSession.invalidAt &&
-            latest.yunpanSession.checkedAt !== rec.yunpanSession?.checkedAt) {
-          return { status: 'success', message: `云盘 CK 有效，全球通渠道维护未完成：${result.message}` }
-        }
-        return { status: 'failed', message: `云盘 CK 维护失败：${result.message}` }
+        const verified = Boolean(latest?.yunpanSession?.checkedAt && !latest.yunpanSession.invalidAt &&
+          latest.yunpanSession.checkedAt !== rec.yunpanSession?.checkedAt)
+        return { status: 'failed', verified, message: result.message }
       },
-      maintain10086: async () => maintain10086Channels((await getAccountById(accountId)) ?? rec),
+      maintain10086: async checks => maintain10086Channels((await getAccountById(accountId)) ?? rec, checks),
     })
   })
 }
 
-async function maintain10086Channels(rec: AccountRecord): Promise<CredentialMaintenanceResult> {
+async function maintain10086Channels(rec: AccountRecord, checks: Checks): Promise<CredentialMaintenanceResult> {
     const accountId = rec.id
     if (!rec.cookie && !shouldRecover10086CookieByYunpan(rec)) {
       return { status: 'skipped', message: '10086 CK 未保存，已跳过该渠道' }
@@ -1277,7 +1300,6 @@ async function maintain10086Channels(rec: AccountRecord): Promise<CredentialMain
     let activationMessage = ''
     const dueForCookieRefresh = isAccountDueForCookieMaintenance(rec)
     let cookie = latest.cookie || ''
-    let cookieMessage = 'CK 最近已刷新，已跳过刷新'
     if (dueForCookieRefresh) {
       if (!activationMessage) {
         const activated = await ensureActivatedCookie(latest)
@@ -1295,28 +1317,31 @@ async function maintain10086Channels(rec: AccountRecord): Promise<CredentialMain
         return { status: 'failed', message: `${activationMessage}，${refreshed.message}` }
       }
       cookie = refreshed.cookie
-      cookieMessage = refreshed.message
     }
     if (!cookie) return { status: 'failed', message: '暂无 CK，无法维护全球通状态' }
 
+    checks.home = dueForCookieRefresh ? 'success' : 'skipped'
     const accountProfile = await refreshCmccAccountProfile({
       accountId,
       cookie,
       phone: latest.phone,
     })
+    // Profile queries use a separate app session and cannot prove homepage expiry.
+    if (permissionDenied(accountProfile.message)) {
+      return { status: 'failed', message: accountProfile.message }
+    }
     latest = (await getAccountById(accountId)) ?? latest
+    checks.star = 'failed'
     const qqtState = await refreshMaintenanceQqtState({
       rec: latest,
       cookie,
       sspid: process.env.DEFAULT_QQT_SSPID || process.env.QQT_SSPID || '75442',
       profileLevelName: accountProfile.profile?.levelName,
     })
-    return {
-      status: qqtState.ok ? 'success' : 'failed',
-      message: [activationMessage, cookieMessage, accountProfile.message, qqtState.message]
-        .filter(Boolean)
-        .join('，'),
-    }
+    checks.star = qqtState.ok ? 'success' : 'failed'
+    if (!checks.member && qqtState.ok && accountProfile.profile?.levelName) checks.member = 'success'
+    if (!accountProfile.ok && qqtState.ok) return { status: 'failed', message: accountProfile.message }
+    return { status: qqtState.ok ? 'success' : 'failed', message: qqtState.message }
 }
 
 async function executeActivitySessionRefresh(accountId: string): Promise<ExecuteResult> {
@@ -1495,52 +1520,8 @@ async function refreshMaintenanceQqtState(args: {
   profileLevelName?: string
 }): Promise<{ ok: boolean; message: string }> {
   const profileMembership = classifyQqtMembership({ levelName: args.profileLevelName })
-  const persistUnconfirmedState = async (message: string): Promise<{ ok: false; message: string }> => {
-    const state: QqtMembershipState = profileMembership === 'global' ? 'global' : 'unknown'
-    await setAccountQqtInfo({
-      id: args.rec.id,
-      qqtInfo: {
-        globalTelecomMembership: {
-          state,
-          signState: 'unknown',
-          checkedAt: new Date().toISOString(),
-          source: 'ck_maintenance_failed',
-        },
-      },
-    })
-    await setDailyTaskState({
-      accountId: args.rec.id,
-      taskType: 'qqt_sign',
-      status: 'failed',
-      source: 'ck_maintenance',
-      message: state === 'global'
-        ? '维护查询：已确认全球通，签到状态同步失败，下次任务将继续尝试'
-        : '维护查询：全球通身份和签到状态未确认，下次任务将继续尝试',
-    }).catch(() => undefined)
-    invalidateGlobalTelecomOverview(args.rec.id)
-    return { ok: false, message }
-  }
-
-  if (profileMembership === 'global') {
-    await setAccountQqtInfo({
-      id: args.rec.id,
-      qqtInfo: {
-        globalTelecomMembership: {
-          state: 'global',
-          signState: 'unknown',
-          checkedAt: new Date().toISOString(),
-          source: 'ck_maintenance_profile',
-        },
-      },
-    })
-    await setDailyTaskState({
-      accountId: args.rec.id,
-      taskType: 'qqt_sign',
-      status: 'pending',
-      source: 'ck_maintenance',
-      message: '维护查询：基础资料已确认全球通，正在同步签到状态',
-    }).catch(() => undefined)
-  }
+  // An unconfirmed read must not replace an earlier membership or check-in.
+  const unconfirmedState = (message: string) => ({ ok: false, message })
 
   let accessToken = args.rec.qqtAccessToken
   let tokenMessage = accessToken ? '已复用缓存 Token' : ''
@@ -1556,6 +1537,7 @@ async function refreshMaintenanceQqtState(args: {
 
   // A cached non-global result can belong to the pre-upgrade identity. Exchange
   // once from the latest CK before accepting it as the current membership state.
+  if (permissionDenied(sign?.message, sign?.status)) return unconfirmedState('权限不足')
   if (!sign?.ok || !sign.info || cachedMembership === 'non_global') {
     const token = await ensureQqtToken({
       rec: (await getAccountById(args.rec.id)) ?? args.rec,
@@ -1564,7 +1546,7 @@ async function refreshMaintenanceQqtState(args: {
       cookie: args.cookie,
     })
     if (!token.ok || !token.accessToken) {
-      return persistUnconfirmedState(`全球通状态刷新失败：${token.message}`)
+      return unconfirmedState(`全球通状态刷新失败：${token.message}`)
     }
     accessToken = token.accessToken
     tokenMessage = token.message
@@ -1577,11 +1559,11 @@ async function refreshMaintenanceQqtState(args: {
   }
 
   if (!sign?.ok || !sign.info || !accessToken) {
-    return persistUnconfirmedState(`全球通签到状态查询失败：${sign?.message || '上游请求失败'}`)
+    return unconfirmedState(`全球通签到状态查询失败：${sign?.message || '上游请求失败'}`)
   }
 
   const signInfo = asRecord(sign.info)
-  if (!signInfo) return persistUnconfirmedState('全球通签到状态格式异常')
+  if (!signInfo) return unconfirmedState('全球通签到状态格式异常')
   const responseMembership = classifyQqtMembership(signInfo)
   const membership: QqtMembershipState = profileMembership === 'global'
     ? 'global'
@@ -1706,12 +1688,12 @@ async function executeGlobalTelecomResignAndBlindBox(
     await updateTaskItemProgress(itemId, '正在查询星动日签到状态')
     let cookie = rec.cookie || ''
     let accessToken = rec.qqtAccessToken
-    if (!accessToken || rec.yunpanSession) {
+    if (!accessToken || usesCloudLogin(rec)) {
       const token = await ensureQqtToken({ rec, sspid, allowRecentSkip: false })
       if (!token.ok || !token.accessToken) {
         return { status: 'failed', message: token.message || '无法获取全球通 Token' }
       }
-      cookie = rec.yunpanSession ? '' : token.cookie || cookie
+      cookie = usesCloudLogin(rec) ? '' : token.cookie || cookie
       accessToken = token.accessToken
     }
 
@@ -1743,11 +1725,11 @@ async function executeGlobalTelecomResignAndBlindBox(
         requestHeaders: rec.requestHeaders,
         accessToken,
         sspid,
-        refreshAccessToken: rec.yunpanSession ? async () => {
+        refreshAccessToken: usesCloudLogin(rec) ? async () => {
           const latest = await ensureYunpanGlobalToken((await getAccountById(accountId)) || rec, true)
           return latest.qqtAccessToken!
         } : undefined,
-        refreshCmccCookie: !rec.yunpanSession && accessToken && (rec.cookie || shouldRecover10086CookieByYunpan(rec))
+        refreshCmccCookie: !usesCloudLogin(rec) && accessToken && (rec.cookie || shouldRecover10086CookieByYunpan(rec))
           ? refreshCmccCookie
           : undefined,
       })
@@ -1816,11 +1798,11 @@ async function executeGlobalTelecomResignAndBlindBox(
         requestHeaders: rec.requestHeaders,
         accessToken,
         sspid,
-        refreshAccessToken: rec.yunpanSession ? async () => {
+        refreshAccessToken: usesCloudLogin(rec) ? async () => {
           const latest = await ensureYunpanGlobalToken((await getAccountById(accountId)) || rec, true)
           return latest.qqtAccessToken!
         } : undefined,
-        refreshCmccCookie: !rec.yunpanSession && accessToken && (rec.cookie || shouldRecover10086CookieByYunpan(rec))
+        refreshCmccCookie: !usesCloudLogin(rec) && accessToken && (rec.cookie || shouldRecover10086CookieByYunpan(rec))
           ? refreshCmccCookie
           : undefined,
       })
@@ -2062,7 +2044,8 @@ async function finishWedTask(args: {
             info: info as unknown as Record<string, unknown>,
           })
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof Error && permissionDenied(error.message)) throw error
         verified = false
       }
       if (verified) success += 1
@@ -2076,6 +2059,9 @@ async function finishWedTask(args: {
         line,
       )
     } catch (error) {
+      if (error instanceof Error && permissionDenied(error.message)) {
+        throw new Error(safeFailure(error.message))
+      }
       if (isWedRechargePathUnsupported(error)) {
         skipped += 1
         const line = `${task.title}：跳过，插件路径不支持，执行后拼图次数 ${
@@ -2129,7 +2115,7 @@ async function executeWedRecharge(
     const cookie = await prepareWedRechargeCookieForRecord({
       ...rec,
       cookie: usable.cookie,
-    })
+    }, params)
 
     await updateTaskItemProgress(itemId, '正在查询碎片情况')
     const beforeInfo = await wedRechargeQueryPictureInfo({ cookie })
@@ -2280,7 +2266,7 @@ async function executeTaskItem(task: BatchTask, item: BatchTaskItem): Promise<Ex
       message => updateTaskItemProgress(item.id, message))
   }
   if (task.type === 'wed_recharge') {
-    return await executeWedRecharge(item.accountId, item.id, parseWedRechargeParams(task.sspid))
+    return { status: 'skipped', message: '活动已下线' }
   }
   if (task.type === 'query_info') {
     return await executeQueryInfo(item.accountId)
@@ -2325,10 +2311,6 @@ async function executeTaskItem(task: BatchTask, item: BatchTaskItem): Promise<Ex
       )
   if (signed.status === 'failed') return signed
   if (signed.status === 'skipped') {
-    const wed = await executeWedRecharge(item.accountId, item.id, {
-      ...combo.wedRecharge,
-      autoTaskList: true,
-    }, { forceDaily: combo.forceDaily })
     if (nonQqt) {
       await markDaily({
         accountId: item.accountId,
@@ -2343,13 +2325,8 @@ async function executeTaskItem(task: BatchTask, item: BatchTaskItem): Promise<Ex
         message: '非全球通用户，已跳过 Token 刷新',
       })
     }
-    return combineRefreshSignWedResult({ refreshed, signed, wed })
   }
-  const wed = await executeWedRecharge(item.accountId, item.id, {
-    ...combo.wedRecharge,
-    autoTaskList: true,
-  }, { forceDaily: combo.forceDaily })
-  return combineRefreshSignWedResult({ refreshed, signed, wed })
+  return { status: signed.status, message: `${refreshed.message}，${signed.message}` }
 }
 
 function computeDedupeKey(args: {
@@ -2375,7 +2352,10 @@ function computeDedupeKey(args: {
 }
 
 function wedRechargeParamsDedupeSuffix(params?: CreateTaskArgs['wedRecharge']): string {
-  const encoded = encodeWedRechargeParams(params) || ''
+  const encoded = JSON.stringify({
+    public: encodeWedRechargeParams(params) || '',
+    appTokenLogin: params?.useAppToken ? params.appTokenLogin : undefined,
+  })
   if (!encoded) return ''
   return `:${crypto.createHash('sha1').update(encoded).digest('hex').slice(0, 10)}`
 }
@@ -2551,6 +2531,7 @@ export async function createOrReuseBatchTask(args: CreateTaskArgs): Promise<{
         ...(args.type === 'wed_recharge'
           ? { sspid: encodeWedRechargeParams(args.wedRecharge) ?? null }
           : {}),
+        paramsJson: encodeSensitiveTaskParams(args) ?? null,
         timezone: args.timezone || 'Asia/Shanghai',
         totalCount: accounts.length,
         completedCount: accounts.length === 0 ? 0 : 0,
@@ -2649,10 +2630,13 @@ export async function runBatchTask(taskId: string): Promise<void> {
           currentLabel: item.accountLabel ?? null,
         },
       }, `batchTask.update(currentLabel) id=${taskId}`)
-      const result = await executeTaskItem(task, item).catch((error: unknown) => ({
-        status: 'failed' as const,
-        message: error instanceof Error ? error.message : '执行失败',
-      }))
+      const result = await executeTaskItem(task, item).catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : '执行失败'
+        return {
+          status: 'failed' as const,
+          message: task.type === 'ck_maintenance' || permissionDenied(message) ? safeFailure(message) : message,
+        }
+      })
       if (cancelRequestedTasks.has(taskId)) {
         await safeUpdate(prisma.batchTaskItem, {
           where: { id: item.id },
@@ -2775,16 +2759,7 @@ export async function createSchedule(args: {
   const times = normalizeTimes(args.times)
   if (times.length === 0) throw new Error('INVALID_TIMES')
   const action = args.action ?? 'refresh_and_sign'
-  if (
-    action !== 'refresh' &&
-    action !== 'keepalive' &&
-    action !== 'ck_maintenance' &&
-    action !== 'activity_session_refresh' &&
-    action !== 'cmcc_session_exchange' &&
-    action !== 'global_telecom_daily' &&
-    action !== 'cmcc_auto_checkin' &&
-    !args.sspid?.trim()
-  ) {
+  if (scheduleNeedsSspid(action) && !args.sspid?.trim()) {
     throw new Error('INVALID_SSPID')
   }
   const schedule = await prisma.taskSchedule.create({
@@ -2828,15 +2803,7 @@ export async function updateSchedule(args: {
   const nextAction = current.action as BatchTaskType
   const nextSspid =
     args.sspid !== undefined ? args.sspid.trim() : current.sspid?.trim() || ''
-  if (
-    nextAction !== 'refresh' &&
-    nextAction !== 'keepalive' &&
-    nextAction !== 'ck_maintenance' &&
-    nextAction !== 'activity_session_refresh' &&
-    nextAction !== 'cmcc_session_exchange' &&
-    nextAction !== 'global_telecom_daily' &&
-    !nextSspid
-  ) {
+  if (scheduleNeedsSspid(nextAction) && !nextSspid) {
     throw new Error('INVALID_SSPID')
   }
   const schedule = await prisma.taskSchedule.update({
@@ -3027,6 +2994,7 @@ export function startTaskScheduler(): void {
   if (schedulerStarted) return
   schedulerStarted = true
   const tick = () => {
+    lastSchedulerTick = Date.now()
     void finalizeStaleActiveTasks().catch(() => undefined)
     void scanSchedules().catch(() => undefined)
     void scanSmsExpiryReminders().catch(() => undefined)
@@ -3058,6 +3026,7 @@ export async function runCookieMaintenanceNow(args: {
   success: number
   failed: number
   skipped: number
+  channels: ReturnType<typeof channelTotals>
   results: Array<{ accountId: string; status: BatchTaskItemStatus; message: string }>
 }> {
   const accounts = await resolveScopeAccounts({
@@ -3075,7 +3044,7 @@ export async function runCookieMaintenanceNow(args: {
     async (rec) => {
       const result = await executeCookieMaintenance(rec.id).catch((error: unknown) => ({
         status: 'failed' as const,
-        message: error instanceof Error ? error.message : 'CK 维护失败',
+        message: safeFailure(error instanceof Error ? error.message : ''),
       }))
       return { accountId: rec.id, status: result.status, message: result.message }
     },
@@ -3088,7 +3057,7 @@ export async function runCookieMaintenanceNow(args: {
     message: `success=${success} failed=${failed} skipped=${skipped}`,
     meta: { source: args.source ?? 'maintenance', total: runnable.length },
   }).catch(() => undefined)
-  return { total: runnable.length, success, failed, skipped, results }
+  return { total: runnable.length, success, failed, skipped, channels: channelTotals(results), results }
 }
 
 export const __test__ = {

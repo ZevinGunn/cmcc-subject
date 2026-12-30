@@ -1,7 +1,8 @@
+import { AigouOrderError, asRecord, parseJson, text, type JsonRecord } from './aigouResponse.js'
 import { httpsRequestText } from './cmccHttp.js'
 import { mergeCookieWithSetCookie, parseCookieHeader } from './cookieUtils.js'
 import type { AigouSessionRecord } from './accountsStore.js'
-import { AigouOrderError, type AigouRiskContext, type AigouRiskPreparation } from './aigouBusinessOrder.js'
+import type { AigouRiskContext, AigouRiskPreparation } from './aigouBusinessOrder.js'
 
 const AIGOU_ORIGIN = 'https://dev.coc.10086.cn'
 const CART_CHANNEL_CODE = 'P00000011939'
@@ -9,8 +10,6 @@ const CART_PAGE_ID = 'P00000011939'
 const DEFAULT_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36'
 const RISK_DEVICE_TOKEN_URL = 'https://yxfk.market.chinamobile.com:8081/mgt/decision-engine/udid/c1?'
-
-type JsonRecord = Record<string, unknown>
 
 export type AigouCartCatalogItem = {
   id: string
@@ -166,14 +165,6 @@ export const AIGOU_CART_CATALOG: AigouCartCatalogItem[] = [
   })),
 ]
 
-function asRecord(value: unknown): JsonRecord | undefined {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value as JsonRecord : undefined
-}
-
-function text(value: unknown): string {
-  return value === null || value === undefined ? '' : String(value).trim()
-}
-
 function numberValue(value: unknown): number | undefined {
   const result = Number(value)
   return Number.isFinite(result) ? result : undefined
@@ -185,17 +176,6 @@ function resultCode(payload: JsonRecord): string {
 
 function resultMessage(payload: JsonRecord, fallback: string): string {
   return text(payload.msg ?? payload.message ?? payload.resultMsg) || fallback
-}
-
-function parseJson(value: string): JsonRecord {
-  try {
-    const parsed = JSON.parse(value) as unknown
-    const record = asRecord(parsed)
-    if (record) return record
-  } catch {
-    // Normalized below.
-  }
-  throw new AigouOrderError('爱购商城返回了无法解析的响应', 'INVALID_UPSTREAM_RESPONSE', 502)
 }
 
 export function sanitizeAigouCartResponse(value: unknown, depth = 0): unknown {

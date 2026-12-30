@@ -1,30 +1,23 @@
+import { readJsonResponse } from '@/lib/accountResponse'
+import { onlyDigits } from '@/lib/accountDisplay'
+import type { ApiResponse as ApiResp } from '../../shared/apiResponse'
 import PhoneInput from './PhoneInput'
 import YunpanSmsVerification from './YunpanSmsVerification'
 import { useEffect, useMemo, useState } from 'react'
-import { CheckCircle2, KeyRound, Loader2, Phone, QrCode, RefreshCcw, Save } from 'lucide-react'
+import { CheckCircle2, FileUp, Info, KeyRound, Loader2, Phone, QrCode, RefreshCcw, Save } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useQrLogin } from '@/hooks/useQrLogin'
 
-export type LoginMethod = 'cmcc_sms' | 'cmcc_qr' | 'manual_cookie' | 'yunpan'
+export type LoginMethod = 'cmcc_sms' | 'cmcc_qr' | 'manual_cookie' | 'cmcc_app_cookie' | 'yunpan' | 'app_token'
 
 export type LoginAccountSummary = {
   id?: string
   phone?: string
   label?: string
   phoneMasked?: string
-  lastLoginMethod?: LoginMethod | 'yunpan'
+  lastLoginMethod?: LoginMethod
+  hasCmccNativeAppCookie?: boolean
 }
-
-type ApiOk<T> = { ok: true; data: T; message?: string; requestId?: string }
-type ApiErr = {
-  ok: false
-  message: string
-  errorCode?: string
-  requestId?: string
-  phase?: string
-  debug?: unknown
-}
-type ApiResp<T> = ApiOk<T> | ApiErr
 
 type Props = {
   open: boolean
@@ -43,43 +36,13 @@ type Props = {
   }) => void | Promise<void>
 }
 
-function onlyDigits(value: string): string {
-  return value.replace(/\D/g, '')
-}
-
 function methodFromAccount(account?: LoginAccountSummary): LoginMethod {
+  if (account?.hasCmccNativeAppCookie) return 'cmcc_app_cookie'
   if (account?.lastLoginMethod === 'yunpan') return 'yunpan'
   if (account?.lastLoginMethod === 'cmcc_qr') return 'cmcc_qr'
   if (account?.lastLoginMethod === 'manual_cookie') return 'manual_cookie'
+  if (account?.lastLoginMethod === 'app_token') return 'app_token'
   return 'cmcc_sms'
-}
-
-async function readJsonResponse<T>(res: Response): Promise<ApiResp<T>> {
-  const text = await res.text()
-  if (!text.trim()) {
-    return {
-      ok: false,
-      message: `接口返回为空（HTTP ${res.status}）`,
-      errorCode: 'EMPTY_RESPONSE',
-    }
-  }
-  try {
-    const json = JSON.parse(text) as ApiResp<T>
-    if (!json.ok) console.warn('[account-login-api]', json)
-    return json
-  } catch {
-    const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 500)
-    console.warn('[account-login-api-invalid-json]', {
-      status: res.status,
-      statusText: res.statusText,
-      bodySnippet: snippet,
-    })
-    return {
-      ok: false,
-      message: `接口返回格式异常（HTTP ${res.status}）`,
-      errorCode: 'INVALID_JSON',
-    }
-  }
 }
 
 export default function AccountLoginDialog({
@@ -97,6 +60,12 @@ export default function AccountLoginDialog({
   const [label, setLabel] = useState(account?.label || '')
   const [code, setCode] = useState('')
   const [cookie, setCookie] = useState('')
+  const [appCookie, setAppCookie] = useState('')
+  const [appToken, setAppToken] = useState('')
+  const [appTokenSid, setAppTokenSid] = useState('')
+  const [appTokenActivityUrl, setAppTokenActivityUrl] = useState('')
+  const [appTokenJson, setAppTokenJson] = useState('')
+  const [showAppTokenHelp, setShowAppTokenHelp] = useState(false)
   const [cooldown, setCooldown] = useState(0)
   const [sending, setSending] = useState(false)
   const [loggingIn, setLoggingIn] = useState(false)
@@ -105,11 +74,17 @@ export default function AccountLoginDialog({
 
   useEffect(() => {
     if (!open) return
-    setMethod(defaultMethod || methodFromAccount({ lastLoginMethod: account?.lastLoginMethod }))
+    setMethod(defaultMethod || methodFromAccount({ lastLoginMethod: account?.lastLoginMethod, hasCmccNativeAppCookie: account?.hasCmccNativeAppCookie }))
     setPhone(account?.phone || '')
     setLabel(account?.label || '')
     setCode('')
     setCookie('')
+    setAppCookie('')
+    setAppToken('')
+    setAppTokenSid('')
+    setAppTokenActivityUrl('')
+    setAppTokenJson('')
+    setShowAppTokenHelp(false)
     setCooldown(0)
     setMessage(null)
     setError(null)
@@ -152,13 +127,21 @@ export default function AccountLoginDialog({
     Boolean(cookie.trim()) &&
     !loggingIn
 
+  const canImportAppCookie =
+    method === 'cmcc_app_cookie' &&
+    Boolean(account?.id || phoneValid) &&
+    Boolean(appCookie.trim()) &&
+    !loggingIn
+
+  const canAppTokenLogin = method === 'app_token' && Boolean((appToken.trim() || appTokenJson.trim()) && (account?.id || phoneValid)) && !loggingIn
+
   async function postJson<T>(url: string, body: unknown): Promise<ApiResp<T>> {
     const res = await apiFetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     })
-    return readJsonResponse<T>(res)
+    return readJsonResponse<T>(res, 'account-login-api')
   }
 
   async function ensureAccountId(): Promise<string> {
@@ -249,6 +232,105 @@ export default function AccountLoginDialog({
     }
   }
 
+  async function importAppCookie() {
+    setError(null)
+    setMessage(null)
+    setLoggingIn(true)
+    try {
+      const id = await ensureAccountId()
+      const r = await postJson<{ cookie?: string }>(`/api/accounts/${id}/app-cookie`, {
+        cookie: appCookie.trim(),
+        publicLinkId: publicLinkId || undefined,
+      })
+      if (!r.ok) {
+        setError(r.message || '导入 App 会话失败')
+        return
+      }
+      await onSuccess({ accountId: id, account: account, method: 'cmcc_app_cookie', warning: '中国移动 App 会话已保存，可用于旧版 App 业务入口' })
+      onClose()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '导入 App 会话失败')
+    } finally {
+      setLoggingIn(false)
+    }
+  }
+
+  function readAppTokenInput(): Record<string, unknown> {
+    let parsed: Record<string, unknown> = {}
+    if (appTokenJson.trim()) {
+      try {
+        const value = JSON.parse(appTokenJson) as unknown
+        if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('JSON 必须是对象')
+        parsed = value as Record<string, unknown>
+      } catch (error) {
+        throw new Error(error instanceof Error ? `JSON 格式不正确：${error.message}` : 'JSON 格式不正确')
+      }
+    }
+    return {
+      ...parsed,
+      appToken: appToken.trim() || parsed.appToken || parsed.token,
+      token: appToken.trim() || parsed.token || parsed.appToken,
+      sid: appTokenSid.trim() || parsed.sid,
+      activityUrl: appTokenActivityUrl.trim() || parsed.activityUrl,
+    }
+  }
+
+  async function loginByAppToken() {
+    setError(null)
+    setMessage(null)
+    setLoggingIn(true)
+    try {
+      const id = await ensureAccountId()
+      const input = readAppTokenInput()
+      const token = String(input.appToken || input.token || '').trim()
+      const sid = String(input.sid || '').trim()
+      const activityUrl = String(input.activityUrl || '').trim()
+      if (!token) throw new Error('请填写 appToken/appCK token')
+      if (!sid && !activityUrl && !String(input.loginUrl || '').trim()) throw new Error('请填写活动 sid 或活动 URL')
+      const r = await postJson<{ account?: LoginAccountSummary; warning?: string }>(`/api/accounts/${id}/app-token/login`, {
+        ...input,
+        publicLinkId: publicLinkId || undefined,
+      })
+      if (!r.ok) {
+        setError(r.message || 'appToken 登录失败')
+        return
+      }
+      await onSuccess({ accountId: id, account: r.data.account, method: 'app_token', warning: r.data.warning || 'appToken 登录成功，活动会话已保存' })
+      onClose()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'appToken 登录失败')
+    } finally {
+      setLoggingIn(false)
+    }
+  }
+
+  async function importAppTokenFile(file?: File) {
+    if (!file) return
+    try {
+      const parsed = JSON.parse(await file.text()) as Record<string, unknown>
+      const entries = Array.isArray(parsed.log && typeof parsed.log === 'object' ? (parsed.log as Record<string, unknown>).entries : undefined)
+        ? ((parsed.log as Record<string, unknown>).entries as Array<Record<string, unknown>>)
+        : []
+      const match = entries.find((entry) => String(entry.request && typeof entry.request === 'object' ? (entry.request as Record<string, unknown>).url || '' : '').includes('/qwhdsso/appTokenLogin'))
+      const request = match?.request && typeof match.request === 'object' ? match.request as Record<string, unknown> : undefined
+      const url = String(request?.url || '').trim()
+      const query = url ? new URL(url).searchParams : undefined
+      const postData = request?.postData && typeof request.postData === 'object' ? request.postData as Record<string, unknown> : undefined
+      const bodyText = String(postData?.text || '').trim()
+      const body = bodyText ? JSON.parse(bodyText) as Record<string, unknown> : undefined
+      const token = String(body?.token || body?.appToken || '').trim()
+      const sid = query?.get('sid') || ''
+      if (!token && !body) throw new Error('文件中未找到 appTokenLogin 请求')
+      setAppToken(token)
+      setAppTokenSid(sid)
+      if (url) setAppTokenActivityUrl(url)
+      if (body) setAppTokenJson(JSON.stringify(body, null, 2))
+      setMessage('已导入 appTokenLogin 参数，请确认后登录')
+    } catch (error) {
+      setError(error instanceof Error ? error.message : '导入文件失败')
+    }
+  }
+
   if (!open) return null
 
   return (
@@ -273,6 +355,8 @@ export default function AccountLoginDialog({
               { key: 'cmcc_qr' as const, label: 'App扫码登录' },
               { key: 'yunpan' as const, label: '云盘登录' },
               { key: 'manual_cookie' as const, label: '导入 CK' },
+              { key: 'cmcc_app_cookie' as const, label: '中国移动 App' },
+              { key: 'app_token' as const, label: 'appToken / appCK' },
             ].map((item) => (
               <button
                 key={item.key}
@@ -287,7 +371,7 @@ export default function AccountLoginDialog({
               </button>
             ))}
           </div>
-          <p className="text-xs leading-5 text-zinc-500">同一号码可以同时保存云盘会话和 10086 CK。云盘置换失败时，切换到“验证码登录”即可单独补登 10086。</p>
+          <p className="text-xs leading-5 text-zinc-500">同一号码可以同时保存多种登录态，系统会按操作需要优先使用仍有效的凭据。</p>
 
           <div className="space-y-2">
             <label className="text-xs font-medium text-zinc-700">手机号</label>
@@ -316,7 +400,29 @@ export default function AccountLoginDialog({
             />
           ) : null}
 
-          {method === 'cmcc_qr' ? (
+          {method === 'cmcc_app_cookie' ? (
+            <div className="space-y-3 rounded-xl border border-amber-100 bg-amber-50/60 p-3">
+              <div>
+                <div className="text-sm font-semibold text-zinc-900">中国移动 App 会话导入</div>
+                <p className="mt-1 text-xs leading-5 text-zinc-600">原生 App 的 x-qen=14 动态加密需要官方 App 运行时生成，当前先保存官方 App 登录后的会话 Cookie。至少包含 JSESSIONID 和 UID，供旧版 App 业务单点登录使用。</p>
+              </div>
+              <textarea value={appCookie} onChange={(event) => setAppCookie(event.target.value)} rows={5} spellCheck={false} placeholder="粘贴中国移动 App 登录后的完整 Cookie" className="w-full resize-y rounded-lg border border-zinc-200 bg-white px-3 py-2 font-mono text-xs leading-5 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-200" />
+              <button type="button" onClick={() => void importAppCookie()} disabled={!canImportAppCookie} className={cn('inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg px-4 text-sm font-medium transition', canImportAppCookie ? 'bg-amber-600 text-white hover:bg-amber-700' : 'cursor-not-allowed bg-zinc-100 text-zinc-400')}>{loggingIn ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}保存 App 登录态</button>
+            </div>
+          ) : method === 'app_token' ? (
+            <div className="space-y-3 rounded-xl border border-blue-100 bg-blue-50/60 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-sm font-semibold text-zinc-900">appToken / appCK 登录</div>
+                <button type="button" aria-label="查看 appToken 使用说明" onClick={() => setShowAppTokenHelp((value) => !value)} className="grid h-7 w-7 place-items-center rounded-full text-blue-700 hover:bg-blue-100"><Info className="h-4 w-4" /></button>
+              </div>
+              {showAppTokenHelp ? <div className="rounded-lg border border-blue-100 bg-white p-3 text-xs leading-5 text-zinc-600"><div className="font-medium text-zinc-900">如何获取和使用</div><ol className="mt-1 list-decimal space-y-1 pl-4"><li>在中国移动 App 或活动页完成登录，抓取 `qwhdsso/appTokenLogin` 请求。</li><li>复制请求体中的 token，或直接导入完整 JSON；同时填写请求 URL 中的 sid，或粘贴活动 URL。</li><li>点击登录后，系统只保存活动会话，不会在界面或响应中回显 token。</li></ol></div> : null}
+              <label className="block space-y-1"><span className="text-xs font-medium text-zinc-700">appToken / appCK token</span><input value={appToken} onChange={(event) => setAppToken(event.target.value)} type="password" autoComplete="off" spellCheck={false} placeholder="粘贴 token" className="h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-200" /></label>
+              <div className="grid gap-2 sm:grid-cols-2"><label className="block space-y-1"><span className="text-xs font-medium text-zinc-700">活动 sid（可选）</span><input value={appTokenSid} onChange={(event) => setAppTokenSid(event.target.value)} spellCheck={false} placeholder="从请求 URL 复制" className="h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-200" /></label><label className="block space-y-1"><span className="text-xs font-medium text-zinc-700">活动 URL（可选）</span><input value={appTokenActivityUrl} onChange={(event) => setAppTokenActivityUrl(event.target.value)} spellCheck={false} placeholder="带 sid/token 的活动地址" className="h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-200" /></label></div>
+              <label className="block space-y-1"><span className="text-xs font-medium text-zinc-700">完整 appTokenLogin JSON（可选）</span><textarea value={appTokenJson} onChange={(event) => setAppTokenJson(event.target.value)} rows={5} spellCheck={false} placeholder='粘贴完整请求体 JSON，例如 {"token":"...","userCheckId":"..."}' className="w-full resize-y rounded-lg border border-zinc-200 bg-white px-3 py-2 font-mono text-xs leading-5 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-200" /></label>
+              <label className="inline-flex h-9 cursor-pointer items-center justify-center gap-2 rounded-lg border border-blue-200 bg-white px-3 text-xs font-medium text-blue-700 hover:bg-blue-50"><FileUp className="h-3.5 w-3.5" />导入 HAR / JSON<input type="file" accept=".har,.json,application/json" className="sr-only" onChange={(event) => { void importAppTokenFile(event.target.files?.[0]); event.currentTarget.value = '' }} /></label>
+              <button type="button" onClick={() => void loginByAppToken()} disabled={!canAppTokenLogin} className={cn('inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg px-4 text-sm font-medium transition', canAppTokenLogin ? 'bg-blue-600 text-white hover:bg-blue-700' : 'cursor-not-allowed bg-zinc-100 text-zinc-400')}>{loggingIn ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}登录并保存活动会话</button>
+            </div>
+          ) : method === 'cmcc_qr' ? (
             <div className="space-y-3 rounded-xl border border-zinc-200 bg-zinc-50 p-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="text-sm font-semibold text-zinc-900">中国移动 App 扫码登录</div>

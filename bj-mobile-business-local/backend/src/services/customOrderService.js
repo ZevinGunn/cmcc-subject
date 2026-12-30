@@ -2,13 +2,16 @@ import { randomUUID } from 'node:crypto'
 import { executePortalActivityStep } from './portalClient.js'
 import { config } from '../config.js'
 import { requestWithJar } from '../utils/http.js'
-import { logEvent, sanitize } from '../utils/logger.js'
+import { logEvent } from '../utils/logger.js'
 
 const PENDING_TTL_MS = 15 * 60 * 1000
 const COMPLETED_TTL_MS = 10 * 60 * 1000
 const pendingOrders = new Map()
 const completedOrders = new Map()
 const running = new Set()
+const trafficInitializations = new Map()
+const TRAFFIC_PACKAGE_CODE = 'HCLLFF26'
+const TRAFFIC_REFERER = '/nwt/portal/enjoyTrafficDoubling'
 
 const codePattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const optionalContentFields = [
@@ -86,7 +89,7 @@ export function normalizeCustomOrderConfig(input = {}, options = {}) {
   }
   const proType = cleanText(input.proType, 128)
   if (proType && !codePattern.test(proType)) return failure('初始化类型格式不正确', 'CUSTOM_ORDER_CONFIG_INVALID', { field: 'proType' })
-  if (!productShowCodeText && !proType && options.requireProduct !== false) {
+  if (!productShowCodeText && !proType && input.packageCode !== TRAFFIC_PACKAGE_CODE && options.requireProduct !== false) {
     return failure('请输入资源编码，或提供初始化类型自动获取', 'CUSTOM_ORDER_PRODUCT_REQUIRED')
   }
   const extra = normalizeExtraContent(input.extraContent)
@@ -101,6 +104,7 @@ export function normalizeCustomOrderConfig(input = {}, options = {}) {
     pitemShowCode: pitemShowCode.data,
     mtOtherParams: cleanText(input.mtOtherParams, 1000),
     extraContent: extra.data,
+    ...(packageCode.data === TRAFFIC_PACKAGE_CODE && input.trafficParameterSource === 'manual' ? { trafficParameterSource: 'manual' } : {}),
   }
   for (const key of optionalContentFields) {
     if (input[key] !== undefined && input[key] !== null && String(input[key]) !== '') {
@@ -141,15 +145,44 @@ function portalBusinessCode(result) {
 }
 
 function portalMessage(result, fallback) {
-  return cleanText(result?.raw?.message || result?.data?.message || result?.message || fallback, 500)
+  let message = result?.message || fallback
+  for (const item of responseRecords(result?.raw ?? result?.data)) {
+    message = item.resultDesc || item.message || item.msg || message
+  }
+  return cleanText(message, 500)
 }
 
-const blockedActivityField = /(?:mobile|phone|account|token|authorization|cookie|key|secret|password|captcha|identity|idcard|cert|artifact)/i
+function responseRecords(value) {
+  const records = []
+  for (let depth = 0; depth < 6 && value && typeof value === 'object' && !Array.isArray(value); depth += 1) {
+    records.push(value)
+    value = value.data
+  }
+  return records
+}
+
+const successCodes = new Set(['bizSuccess', 'success', '00000', '00', '0'])
+
+function rejectedResponse(result) {
+  return responseRecords(result?.raw ?? result?.data).some((item) => item.success === false
+    || [item.code, item.resultCode, /^\d+$/.test(String(item.result)) ? item.result : undefined].some((code) => code !== undefined && code !== null && String(code) !== '' && !successCodes.has(String(code))))
+}
+
+function publicResponse(result) {
+  return sanitizeActivityValue(result?.raw ?? result?.data ?? null)
+}
+
+function responseCode(result) {
+  return responseRecords(result?.raw ?? result?.data)
+    .map((item) => item.resultCode ?? item.code).filter((code) => code !== undefined && code !== null && String(code) !== '').at(-1) ?? result?.errorCode ?? ''
+}
+
+const blockedActivityField = /(?:mobile|phone|account|token|authorization|cookie|key|secret|password|captcha|identity|idcard|cert|artifact|xebtxibt)/i
 
 function sanitizeActivityValue(value, depth = 0) {
   if (depth > 6) return undefined
   if (value === null || ['number', 'boolean'].includes(typeof value)) return value
-  if (typeof value === 'string') return value.slice(0, 5000)
+  if (typeof value === 'string') return value.replace(/([?&]XEbtxIBt=)[^&\s"'<>]*/gi, '$1[REDACTED]').slice(0, 5000)
   if (Array.isArray(value)) {
     return value.slice(0, 100)
       .map((item) => sanitizeActivityValue(item, depth + 1))
@@ -167,7 +200,7 @@ function sanitizeActivityValue(value, depth = 0) {
 
 function publicActivityInfo(data) {
   const source = unwrapData(data) || {}
-  const fields = ['resultCode', 'feeRange', 'planFee', 'LL', 'voice', 'WY', 'productCode', 'productName', 'productDesc', 'productCrtDate']
+  const fields = ['resultCode', 'feeRange', 'planFee', 'plan_fee', 'LL', 'voice', 'WY', 'productCode', 'productName', 'productDesc', 'productCrtDate']
   const info = {}
   for (const key of fields) {
     if (source[key] !== undefined && source[key] !== null) info[key] = source[key]
@@ -175,16 +208,55 @@ function publicActivityInfo(data) {
   return { ...info, raw: sanitizeActivityValue(source) || {} }
 }
 
-export async function initializeCustomOrder(session, input = {}) {
+async function initializeTrafficDoubling(session, executeStep) {
+  cleanupStores()
+  // A failed refresh must invalidate the previous account-specific offer.
+  trafficInitializations.delete(session.id)
+  const result = await executeStep(session, {
+    method: 'POST',
+    path: '/portal-bff/api/mPersonBusi/v1.0/HCLLFFInitData',
+    refererPath: TRAFFIC_REFERER,
+    emptyBody: true,
+  })
+  const records = responseRecords(result.raw ?? result.data)
+  if (!result.ok || records.some((item) => item.success === false || (item.code && !successCodes.has(String(item.code))))) {
+    return failure(portalMessage(result, '欢畅流量翻番活动初始化失败'), result.errorCode || 'CUSTOM_ORDER_INIT_FAILED', publicResponse(result))
+  }
+  const activityInfo = publicActivityInfo(result.data ?? result.raw)
+  const productShowCode = cleanText(activityInfo.productCode, 128)
+  const planFee = cleanText(activityInfo.plan_fee, 40)
+  const canAttempt = codePattern.test(productShowCode) && /^\d+(?:\.\d{1,2})?$/.test(planFee)
+  const orderConfig = canAttempt ? {
+    packageId: '55412', packageCode: TRAFFIC_PACKAGE_CODE, pitemShowCode: 'KT',
+    productShowCode, mtOtherParams: `1-${planFee}`,
+  } : null
+  if (orderConfig) trafficInitializations.set(session.id, { ...orderConfig, createdAt: Date.now() })
+  return {
+    ok: true,
+    data: {
+      activityInfo,
+      eligible: String(activityInfo.resultCode) === '00',
+      alreadyOrdered: String(activityInfo.resultCode) === '11',
+      canAttempt,
+      orderConfig,
+      response: publicResponse(result),
+      message: portalMessage(result, ''),
+      readinessMessage: canAttempt ? '' : '初始化缺少有效的 productCode 或 plan_fee，请选择档位并填写承诺消费金额，或重新查询活动。',
+    },
+  }
+}
+
+export async function initializeCustomOrder(session, input = {}, executeStep = executePortalActivityStep) {
+  if (input.packageCode === TRAFFIC_PACKAGE_CODE) return initializeTrafficDoubling(session, executeStep)
   const proType = requireCode(input.proType, '初始化类型')
   if (!proType.ok) return proType
-  const result = await executePortalActivityStep(session, {
+  const result = await executeStep(session, {
     method: 'POST',
     path: '/portal-bff/api/initMobilePro/v1.0/initMProductCommonData',
     query: { proType: proType.data },
     body: { proType: proType.data },
   })
-  if (!result.ok) return failure(result.message || '活动信息初始化失败', result.errorCode || 'CUSTOM_ORDER_INIT_FAILED')
+  if (!result.ok || result.raw?.success === false) return failure(portalMessage(result, '活动信息初始化失败'), result.errorCode || 'CUSTOM_ORDER_INIT_FAILED', publicResponse(result))
   const activityInfo = publicActivityInfo(result.data)
   return {
     ok: true,
@@ -287,11 +359,12 @@ function cleanupStores() {
   const now = Date.now()
   for (const [id, value] of pendingOrders) if (now - value.createdAt > PENDING_TTL_MS) pendingOrders.delete(id)
   for (const [id, value] of completedOrders) if (now - value.completedAt > COMPLETED_TTL_MS) completedOrders.delete(id)
+  for (const [id, value] of trafficInitializations) if (now - value.createdAt > PENDING_TTL_MS) trafficInitializations.delete(id)
 }
 
-async function runPortalStep(session, name, step, executionId) {
+async function runPortalStep(session, name, step, executionId, executeStep = executePortalActivityStep) {
   const startedAt = Date.now()
-  const result = await executePortalActivityStep(session, step)
+  const result = await executeStep(session, step)
   await logEvent('customOrder:step', {
     executionId,
     sessionId: session.id,
@@ -307,7 +380,7 @@ async function runPortalStep(session, name, step, executionId) {
 }
 
 function isSmsRequired(result) {
-  return ['need_sms_check', 'smsVerification'].includes(portalBusinessCode(result)) || Boolean(unwrapData(result?.data)?.smsType)
+  return responseRecords(result?.raw ?? result?.data).some((item) => ['need_sms_check', 'smsVerification'].includes(item.code) || Boolean(item.smsType))
 }
 
 function smsContextFrom(result, config) {
@@ -370,30 +443,32 @@ function publicSmsContext(context) {
   }
 }
 
-async function queryOrderResult(session, executionId) {
+async function queryOrderResult(session, executionId, executeStep = executePortalActivityStep, config = {}) {
   const result = await runPortalStep(
     session,
     'result',
-    { method: 'POST', path: '/portal-bff/api/pcConsole/v1.0/showBLJG', body: {} },
+    { method: 'POST', path: '/portal-bff/api/pcConsole/v1.0/showBLJG', body: {}, ...(config.packageCode === TRAFFIC_PACKAGE_CODE ? { refererPath: TRAFFIC_REFERER } : {}) },
     executionId,
+    executeStep,
   )
-  if (!result.ok) return null
-  return sanitize(unwrapData(result.data) || result.data)
+  return result
 }
 
-async function normalizeCommitResult(session, result, context) {
-  if (!result.ok) return failure(result.message || '统一订购接口调用失败', result.errorCode || 'CUSTOM_ORDER_COMMIT_FAILED')
+async function normalizeCommitResult(session, result, context, queryResult = queryOrderResult) {
+  const response = publicResponse(result)
+  if (!result.ok) return failure(result.message || '统一订购接口调用失败', result.errorCode || 'CUSTOM_ORDER_COMMIT_FAILED', response)
   if (isSmsRequired(result)) {
     const sms = smsContextFrom(result, context.config)
     const orderId = context.orderId || randomUUID()
     await logEvent('customOrder:sms-context', buildSmsContextAudit(context.config, sms, result, { ...context, orderId }))
     if (context.allowSms === false) {
       return failure(
-        '短信校验后运营商仍要求再次确认，本次办理未完成，请重新发起并核对活动参数。',
+        portalMessage(result, '短信校验后运营商仍要求再次确认，本次办理未完成，请重新发起并核对活动参数。'),
         'CUSTOM_ORDER_SMS_STILL_REQUIRED',
+        response,
       )
     }
-    if (!sms.typeKey) return failure('短信确认响应缺少产品校验 key', 'CUSTOM_ORDER_SMS_CONTEXT_INVALID')
+    if (!sms.typeKey) return failure('短信确认响应缺少产品校验 key', 'CUSTOM_ORDER_SMS_CONTEXT_INVALID', response)
     pendingOrders.set(orderId, {
       orderId,
       sessionId: session.id,
@@ -411,26 +486,38 @@ async function normalizeCommitResult(session, result, context) {
         status: 'sms_required',
         orderId,
         sms: publicSmsContext(sms),
-        message: '该业务需要短信验证码确认。',
+        message: portalMessage(result, ''),
+        response,
       },
     }
   }
   const data = unwrapData(result.data) || {}
-  const rawCode = portalBusinessCode(result)
-  if (result.raw?.success === false || (rawCode && !['bizSuccess'].includes(rawCode))) {
-    return failure(portalMessage(result, '统一订购未被受理'), 'CUSTOM_ORDER_COMMIT_REJECTED', { code: rawCode })
+  if (rejectedResponse(result)) {
+    return failure(portalMessage(result, '统一订购未被受理'), 'CUSTOM_ORDER_COMMIT_REJECTED', response)
   }
   const resType = cleanText(data.resType, 80)
-  const finalResult = resType === 'showbljg' ? await queryOrderResult(session, context.executionId) : sanitize(data)
+  const callback = resType === 'showbljg' ? await queryResult(session, context.executionId) : null
+  const final = callback || result
+  const finalResult = sanitizeActivityValue(unwrapData(final.data) ?? final.data ?? null)
+  const rejected = rejectedResponse(final)
+  const finalResType = cleanText(finalResult?.resType, 80)
+  // A transport/business envelope alone does not confirm a completed order.
+  const confirmed = ['success', 'successNew', 'spring'].includes(finalResType)
+    || (!finalResType && finalResult?.resultCode !== undefined && successCodes.has(String(finalResult.resultCode)))
   return {
     ok: true,
     data: {
       status: 'accepted',
       accepted: true,
+      success: Boolean(final.ok) && !rejected && confirmed,
+      uncertain: !final.ok || (!rejected && !confirmed),
       executionId: context.executionId,
       resType: finalResult?.resType || resType,
+      code: responseCode(final),
       result: finalResult,
-      message: '业务订购请求已受理，最终结果以北京移动返回和实际生效情况为准。',
+      response,
+      ...(callback ? { resultResponse: publicResponse(callback), resultStatus: callback.status || 0 } : {}),
+      message: portalMessage(final, ''),
     },
   }
 }
@@ -448,10 +535,30 @@ export async function submitCustomOrder(session, input = {}, options = {}) {
 
   const normalized = normalizeCustomOrderConfig(input)
   if (!normalized.ok) return normalized
+  const executeStep = options.executeStep || executePortalActivityStep
   running.add(lockKey)
   const executionId = randomUUID()
   try {
     let config = normalized.data
+    if (config.packageCode === TRAFFIC_PACKAGE_CODE) {
+      if (config.packageId !== '55412' || config.pitemShowCode !== 'KT'
+        || Object.keys(config.extraContent).length || optionalContentFields.some((key) => config[key] !== undefined)) {
+        return failure('欢畅流量翻番的活动策划ID、动作编码和提交字段为固定值', 'TRAFFIC_INITIALIZATION_MISMATCH')
+      }
+      if (config.trafficParameterSource === 'manual') {
+        const planFee = config.mtOtherParams.startsWith('1-') ? config.mtOtherParams.slice(2) : ''
+        if (!config.productShowCode || planFee.length > 40 || !/^\d+(?:\.\d{1,2})?$/.test(planFee)) {
+          return failure('请选择或填写有效的 productCode，并填写非负金额 plan_fee（最多两位小数）', 'TRAFFIC_PARAMETERS_REQUIRED')
+        }
+      } else {
+        const initialized = trafficInitializations.get(session.id)
+        if (!initialized) return failure('活动参数已过期或不完整，请重新查询，或手动填写并确认订购参数', 'TRAFFIC_INITIALIZATION_REQUIRED')
+        if (['productShowCode', 'mtOtherParams'].some((key) => config[key] !== initialized[key])) {
+          return failure('订购参数与初始化信息不一致，请使用手动参数模式并重新确认', 'TRAFFIC_INITIALIZATION_MISMATCH')
+        }
+      }
+      config = { ...config, proType: '' }
+    }
     if (!config.productShowCode && config.proType) {
       const initialized = await initializeCustomOrder(session, { proType: config.proType })
       if (!initialized.ok) return initialized
@@ -471,10 +578,12 @@ export async function submitCustomOrder(session, input = {}, options = {}) {
     const commit = await runPortalStep(
       session,
       'commit',
-      { method: 'POST', path: '/portal-bff/api/sjyw/biz/core/v1.0/compositeCommit', body: payload },
+      { method: 'POST', path: '/portal-bff/api/sjyw/biz/core/v1.0/compositeCommit', body: payload, ...(config.packageCode === TRAFFIC_PACKAGE_CODE ? { refererPath: TRAFFIC_REFERER } : {}) },
       executionId,
+      executeStep,
     )
-    const result = await normalizeCommitResult(session, commit, { executionId, confirmationId, config, payload })
+    const result = await normalizeCommitResult(session, commit, { executionId, confirmationId, config, payload },
+      (current, id) => queryOrderResult(current, id, executeStep, config))
     if (result.ok && result.data.status === 'accepted') completedOrders.set(completedKey, { completedAt: Date.now(), result })
     return result
   } finally {
@@ -500,7 +609,7 @@ export function discardCustomOrder(session, orderId) {
   return { ok: true, data: { discarded: true } }
 }
 
-export async function sendCustomOrderSms(session, orderId) {
+export async function sendCustomOrderSms(session, orderId, executeStep = executePortalActivityStep) {
   const found = requirePendingOrder(session, orderId)
   if (!found.ok) return found
   const pending = found.data
@@ -513,9 +622,10 @@ export async function sendCustomOrderSms(session, orderId) {
     path: transport.path,
     queryMode: transport.queryMode,
     query: { productKey: pending.sms.typeKey, mtOtherParams: pending.config.mtOtherParams },
+    ...(pending.config.packageCode === TRAFFIC_PACKAGE_CODE ? { refererPath: TRAFFIC_REFERER } : {}),
   }
-  const result = await runPortalStep(session, 'sms-send', step, pending.executionId)
-  const success = result.ok && result.raw?.success !== false
+  const result = await runPortalStep(session, 'sms-send', step, pending.executionId, executeStep)
+  const success = result.ok && !rejectedResponse(result)
   await logEvent('customOrder:sms-send', {
     executionId: pending.executionId,
     orderId: pending.orderId,
@@ -527,10 +637,10 @@ export async function sendCustomOrderSms(session, orderId) {
     businessCode: portalBusinessCode(result),
   })
   if (!success) {
-    return failure(portalMessage(result, '短信验证码发送失败'), result.errorCode || 'CUSTOM_ORDER_SMS_SEND_FAILED')
+    return failure(portalMessage(result, '短信验证码发送失败'), result.errorCode || 'CUSTOM_ORDER_SMS_SEND_FAILED', publicResponse(result))
   }
   pending.smsSentAt = Date.now()
-  return { ok: true, data: { sent: true, message: '短信验证码已发送。' } }
+  return { ok: true, data: { sent: true, message: portalMessage(result, ''), response: publicResponse(result) } }
 }
 
 function normalizeSmsVerificationCode(value, packageCode) {
@@ -550,7 +660,7 @@ function buildSmsVerificationAudit(value, packageCode) {
   }
 }
 
-export async function verifyCustomOrderSms(session, orderId, smsCode) {
+export async function verifyCustomOrderSms(session, orderId, smsCode, executeStep = executePortalActivityStep) {
   const found = requirePendingOrder(session, orderId)
   if (!found.ok) return found
   const pending = found.data
@@ -564,7 +674,7 @@ export async function verifyCustomOrderSms(session, orderId, smsCode) {
     ...buildSmsVerificationAudit(smsCode, pending.config.packageCode),
   })
   if (!code) {
-    return failure('请输入短信中的8位验证密码，或截取后的6位验证码', 'CUSTOM_ORDER_SMS_CODE_INVALID')
+    return failure(pending.config.packageCode === 'JFBXHY' ? '请输入短信中的8位验证密码，或截取后的6位验证码' : '请输入6位短信验证码', 'CUSTOM_ORDER_SMS_CODE_INVALID')
   }
   const lockKey = `${session.id}:custom-order-sms`
   if (running.has(lockKey)) return failure('短信确认正在处理中，请勿重复提交', 'CUSTOM_ORDER_ALREADY_RUNNING')
@@ -576,6 +686,7 @@ export async function verifyCustomOrderSms(session, orderId, smsCode) {
       {
         method: 'GET',
         path: '/portal-bff/api/mtsms/v1.0/checkDxCodeForMT',
+        ...(pending.config.packageCode === TRAFFIC_PACKAGE_CODE ? { refererPath: TRAFFIC_REFERER } : {}),
         query: {
           smsCode: code,
           productKey: pending.sms.typeKey,
@@ -583,10 +694,11 @@ export async function verifyCustomOrderSms(session, orderId, smsCode) {
         },
       },
       pending.executionId,
+      executeStep,
     )
     const checkedData = unwrapData(checked.data) || {}
     const portalResult = cleanText(checkedData.result || checkedData.data?.result, 80)
-    const success = checked.ok && portalResult === '00000'
+    const success = checked.ok && !rejectedResponse(checked) && portalResult === '00000'
     await logEvent('customOrder:sms-verify-result', {
       executionId: pending.executionId,
       orderId: pending.orderId,
@@ -597,17 +709,19 @@ export async function verifyCustomOrderSms(session, orderId, smsCode) {
       portalResult,
       businessCode: portalBusinessCode(checked),
     })
-    if (!checked.ok) return failure(checked.message || '短信验证码校验失败', checked.errorCode || 'CUSTOM_ORDER_SMS_CHECK_FAILED')
+    if (!checked.ok) return failure(checked.message || '短信验证码校验失败', checked.errorCode || 'CUSTOM_ORDER_SMS_CHECK_FAILED', publicResponse(checked))
     if (!success) {
-      return failure('短信验证码不正确，请重新输入', 'CUSTOM_ORDER_SMS_MISMATCH')
+      return failure(portalMessage(checked, '短信验证码不正确，请重新输入'), 'CUSTOM_ORDER_SMS_MISMATCH', publicResponse(checked))
     }
     const commit = await runPortalStep(
       session,
       'commit-after-sms',
-      { method: 'POST', path: '/portal-bff/api/sjyw/biz/core/v1.0/compositeCommit', body: pending.payload },
+      { method: 'POST', path: '/portal-bff/api/sjyw/biz/core/v1.0/compositeCommit', body: pending.payload, ...(pending.config.packageCode === TRAFFIC_PACKAGE_CODE ? { refererPath: TRAFFIC_REFERER } : {}) },
       pending.executionId,
+      executeStep,
     )
-    const result = await normalizeCommitResult(session, commit, { ...pending, allowSms: false })
+    const result = await normalizeCommitResult(session, commit, { ...pending, allowSms: false },
+      (current, id) => queryOrderResult(current, id, executeStep, pending.config))
     if (result.ok && result.data.status === 'accepted') {
       pendingOrders.delete(pending.orderId)
       completedOrders.set(`${session.id}:${pending.confirmationId}`, { completedAt: Date.now(), result })
@@ -629,4 +743,5 @@ export const customOrderInternals = {
   knownSmsInputRule,
   smsTransportForType,
   sanitizeActivityValue,
+  normalizeCommitResult,
 }

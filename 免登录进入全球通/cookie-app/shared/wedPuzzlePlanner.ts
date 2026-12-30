@@ -1,30 +1,56 @@
-import type { WedRechargePictureInfo } from '../api/services/wedRecharge.js'
+export type PuzzlePicture = {
+  activeIndex?: number
+  drawTimes?: string
+  pictureList?: Record<string, Record<string, string>>
+  r4Status?: number
+  r5Status?: number
+  r6Status?: number
+  r4DrawStatus?: number
+  r5DrawStatus?: number
+  r6DrawStatus?: number
+}
 
 export const PUZZLE_ROUNDS = [
   { round: 1, label: '95 折', size: 4, rare: 1, status: 'r6Status', drawStatus: 'r6DrawStatus' },
   { round: 2, label: '9 折', size: 6, rare: 3, status: 'r5Status', drawStatus: 'r5DrawStatus' },
   { round: 3, label: '8 折', size: 9, rare: 0, status: 'r4Status', drawStatus: 'r4DrawStatus' },
 ] as const
-export type PuzzleSnapshot = { id: string; label: string; info?: WedRechargePictureInfo; error?: string; errorCode?: 'COOKIE_INVALID' | 'RELOGIN_REQUIRED' | 'UPSTREAM_ERROR'; updatedAt: string }
+export type PuzzleSnapshot = { id: string; label: string; info?: PuzzlePicture; error?: string; errorCode?: 'COOKIE_INVALID' | 'RELOGIN_REQUIRED' | 'UPSTREAM_ERROR'; updatedAt: string }
+
+export type PuzzleJobInput = { accountIds: string[]; targetIds: string[]; maxRound: number; redeem: boolean;
+  mode: 'auto' | 'transfer' | 'receive'; from?: string; to?: string; piece?: string; count?: number; token?: string }
+
+export type PuzzleOperation = 'gift' | 'draw' | 'redeem' | 'receive'
+export type PublicPuzzleJob = {
+  id: string
+  input: Omit<PuzzleJobInput, 'token'>
+  status: 'queued' | 'running' | 'paused' | 'completed' | 'stopped'
+  logs: { at: string; message: string }[]
+  pool: PuzzleSnapshot[]
+  completedTargets: string[]
+  createdAt: string
+  pendingOperation?: PuzzleOperation
+}
+
 export type PuzzleTransfer = { from: string; to: string; piece: string; count: number }
 export type PuzzlePlan = { target: string; round: number; transfers: PuzzleTransfer[]; shortages: { piece: string; need: number; available: number }[]; draw: boolean; complete: boolean; reason?: string }
 
-export function puzzleCount(info: WedRechargePictureInfo | undefined, round: number, index: number): number {
+export function puzzleCount(info: PuzzlePicture | undefined, round: number, index: number): number {
   const raw = info?.pictureList?.[String(round)]?.[`dp${round}_${index}`]
   if (raw === undefined) return 0 // official sparse lists omit zero-count pieces
   const n = Number(raw)
   if (!Number.isSafeInteger(n) || n < 0) throw new Error('拼图库存格式异常，已停止规划')
   return n
 }
-export function roundComplete(info: WedRechargePictureInfo | undefined, round: number): boolean {
+export function roundComplete(info: PuzzlePicture | undefined, round: number): boolean {
   return !!info && Array.from({ length: PUZZLE_ROUNDS[round - 1].size }, (_, i) => puzzleCount(info, round, i)).every(n => n > 0)
 }
-export function canDrawPuzzle(info: WedRechargePictureInfo, round: number): boolean {
+export function canDrawPuzzle(info: PuzzlePicture, round: number): boolean {
   const config = PUZZLE_ROUNDS[round - 1]
   return info[config.drawStatus] === 1 && Number(info.drawTimes) > 0 &&
     (round === 1 || Number(info.activeIndex) >= round || roundComplete(info, round - 1))
 }
-export function ordinaryReady(info: WedRechargePictureInfo, round: number): boolean {
+export function ordinaryReady(info: PuzzlePicture, round: number): boolean {
   const config = PUZZLE_ROUNDS[round - 1]
   return Array.from({ length: config.size }, (_, i) => i === config.rare || puzzleCount(info, round, i) >= 10).every(Boolean)
 }

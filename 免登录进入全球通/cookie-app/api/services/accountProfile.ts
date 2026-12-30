@@ -1,3 +1,4 @@
+import { permissionDenied } from './credentialMaintenance.js'
 import {
   getAccountById,
   setAccountCmccAppCookie,
@@ -92,14 +93,17 @@ export async function refreshCmccAccountProfile(args: {
   if (!rec) return { ok: false, message: '账号不存在' }
   const queryProfile = async (cookie: string) => {
     let result = await queryUserInformation({ cookie, phone: args.phone })
-    if (!result.ok && Number(result.status) !== 403) {
+    if (!result.ok && !permissionDenied(result.retDesc || result.message, Number(result.status))) {
       const fallback = await queryBalanceUserInformation({ cookie, phone: args.phone })
-      if (fallback.ok) result = fallback
+      if (fallback.ok || permissionDenied(fallback.retDesc || fallback.message, Number(fallback.status))) result = fallback
     }
     return result
   }
   let businessCookie = rec.cmccAppCookie
   let result = businessCookie ? await queryProfile(businessCookie) : undefined
+  if (result && !result.ok && permissionDenied(result.retDesc || result.message, Number(result.status))) {
+    return { ok: false, message: '账号资料查询权限不足' }
+  }
   if (!result?.ok) {
     const exchanged = await exchange10086CookieToCmccApp({ cookie: args.cookie })
     if (!exchanged.ok || !exchanged.cookie) {

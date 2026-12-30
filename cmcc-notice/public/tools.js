@@ -17,39 +17,6 @@ const GRAY_KEYS = {
   iv: "1234567890123456",
 };
 
-function normalizeBase64(value) {
-  const trimmed = String(value || "").trim();
-  const noSpace = trimmed.replace(/\s+/g, "");
-  if (!noSpace) return "";
-  if (/^[A-Za-z0-9+/=]+$/.test(noSpace)) {
-    return noSpace;
-  }
-  const urlSafe = noSpace.replace(/-/g, "+").replace(/_/g, "/");
-  if (!/^[A-Za-z0-9+/=]+$/.test(urlSafe)) {
-    return noSpace;
-  }
-  const padding = urlSafe.length % 4;
-  if (padding === 2) return `${urlSafe}==`;
-  if (padding === 3) return `${urlSafe}=`;
-  if (padding === 1) return `${urlSafe}===`;
-  return urlSafe;
-}
-
-function isBase64Like(value) {
-  const normalized = normalizeBase64(value);
-  return Boolean(normalized && /^[A-Za-z0-9+/=]+$/.test(normalized));
-}
-
-function base64ToBytes(base64) {
-  const normalized = normalizeBase64(base64);
-  const binary = atob(normalized);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
-}
-
 function bytesToBase64(bytes) {
   let binary = "";
   bytes.forEach((byte) => {
@@ -74,7 +41,7 @@ function pkcs7Unpad(bytes) {
 }
 
 async function decryptAES(base64Cipher, key, iv) {
-  const cipherBytes = base64ToBytes(base64Cipher);
+  const cipherBytes = noticeApi.base64ToBytes(base64Cipher);
   const keyBytes = new TextEncoder().encode(key);
   const ivBytes = new TextEncoder().encode(iv);
   const cryptoKey = await crypto.subtle.importKey(
@@ -118,26 +85,12 @@ function formatJson(text) {
   return JSON.stringify(parsed, null, 2);
 }
 
-async function fetchJson(url) {
-  const res = await fetch(url);
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || "请求失败");
-  }
-  return res.json();
-}
-
 async function updateEnv() {
-  try {
-    const data = await fetchJson("/api/health");
-    if (data.env && data.env.toLowerCase() === "gray") {
-      RESP_KEY = GRAY_KEYS.respKey;
-      RESP_IV = GRAY_KEYS.iv;
-      REQ_KEY = GRAY_KEYS.reqKey;
-      REQ_IV = GRAY_KEYS.iv;
-    }
-  } catch (err) {
-    // ignore
+  if (await noticeApi.isGray()) {
+    RESP_KEY = GRAY_KEYS.respKey;
+    RESP_IV = GRAY_KEYS.iv;
+    REQ_KEY = GRAY_KEYS.reqKey;
+    REQ_IV = GRAY_KEYS.iv;
   }
 }
 
@@ -154,7 +107,7 @@ toolReqEncryptEl.addEventListener("click", async () => {
 toolReqDecryptEl.addEventListener("click", async () => {
   try {
     const input = toolInputEl.value.trim();
-    if (!isBase64Like(input)) throw new Error("请输入有效 base64 密文");
+    if (!noticeApi.isBase64Like(input)) throw new Error("请输入有效 base64 密文");
     const output = await decryptAES(input, REQ_KEY, REQ_IV);
     try {
       toolOutputEl.value = formatJson(output);
@@ -179,7 +132,7 @@ toolRespEncryptEl.addEventListener("click", async () => {
 toolRespDecryptEl.addEventListener("click", async () => {
   try {
     const input = toolInputEl.value.trim();
-    if (!isBase64Like(input)) throw new Error("请输入有效 base64 密文");
+    if (!noticeApi.isBase64Like(input)) throw new Error("请输入有效 base64 密文");
     const output = await decryptAES(input, RESP_KEY, RESP_IV);
     try {
       toolOutputEl.value = formatJson(output);

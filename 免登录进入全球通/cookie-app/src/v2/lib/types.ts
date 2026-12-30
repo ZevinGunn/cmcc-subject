@@ -1,20 +1,5 @@
-export type ApiSuccess<T> = {
-  ok: true
-  data: T
-  message?: string
-  requestId?: string
-}
-
-export type ApiFailure = {
-  ok: false
-  message: string
-  errorCode?: string
-  requestId?: string
-  phase?: string
-  debug?: unknown
-}
-
-export type ApiResponse<T> = ApiSuccess<T> | ApiFailure
+import type { ApiResponse } from '../../../shared/apiResponse'
+export type { ApiResponse, ApiSuccess, ApiFailure } from '../../../shared/apiResponse'
 
 export type AccessActorType = 'admin' | 'user' | 'anonymous'
 
@@ -46,7 +31,7 @@ export type AccessLogListData = {
   features: string[]
 }
 
-export type AccountLoginMethod = 'cmcc_sms' | 'cmcc_qr' | 'yunpan' | 'manual_cookie'
+export type AccountLoginMethod = 'cmcc_sms' | 'cmcc_qr' | 'yunpan' | 'manual_cookie' | 'app_token'
 export type AccountCookieSource = 'sms' | 'qr' | 'yunpan' | 'manual' | 'qqt_sso'
 
 /** The actual account shape returned by GET /api/accounts. */
@@ -63,6 +48,7 @@ export type AccountSummary = {
   hasCookie: boolean
   cookieUpdatedAt?: string
   cookieInvalidAt?: string
+  cookieCheckedAt?: string
   cookieInvalidReason?: string
   lastLoginMethod?: AccountLoginMethod
   lastLoginAt?: string
@@ -80,12 +66,14 @@ export type AccountSummary = {
   yunpanSessionCheckedAt?: string
   yunpanSessionInvalidAt?: string
   hasCmccAppCookie?: boolean
+  hasCmccNativeAppCookie?: boolean
   cmccAppCookieUpdatedAt?: string
   hasWedRechargeCookie?: boolean
   wedRechargeCookieUpdatedAt?: string
   qqtInfo?: Record<string, unknown>
   qqtSignInfo?: Record<string, unknown>
   qqtSignResult?: Record<string, unknown>
+  qqtSignState?: 'signed' | 'unsigned' | 'unknown'
   qqtSignUpdatedAt?: string
   xdrReceive?: Record<string, unknown>
   xdrReceiveUpdatedAt?: string
@@ -154,6 +142,7 @@ export type V2Account = {
   hasCookie: boolean
   hasYunpanSession: boolean
   hasCmccAppCookie: boolean
+  hasCmccNativeAppCookie?: boolean
   hasWedRechargeCookie: boolean
   cookieExpireAt?: string
   updatedAt: string

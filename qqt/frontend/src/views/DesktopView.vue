@@ -63,7 +63,7 @@
       <section v-if="!isStarDayMode" class="phase-toolbar">
         <div class="phase-select-wrapper">
           <label>权益分类</label>
-          <a-select
+          <PhaseSelect
             class="phase-select"
             :value="isStarDayMode ? undefined : currentPhase"
             :options="phaseOptions"
@@ -190,7 +190,7 @@
             </template>
             <template v-else-if="column.key === 'family'">
               <div class="col-family">
-                <a-select
+                <FamilySelect
                   class="family-select"
                   :value="record.selectedFamilyId"
                   :options="record.familyMembers.map((member) => ({
@@ -223,7 +223,7 @@
             </template>
             <template v-else-if="column.key === 'product'">
               <div class="col-product">
-                <a-select
+                <ProductSelect
                   class="product-select-box"
                   :value="isStarDayMode ? undefined : record.selectedProductId"
                   :options="filteredProductsByPhase"
@@ -259,12 +259,12 @@
                   :disabled="
                     record.authMode !== 'sms' ||
                     record.sending ||
-                    remainingSeconds(record) > 0 ||
+                    record.countdown.seconds > 0 ||
                     !isPhoneValid(record)
                   "
                   @click="handleSendSms(record)"
                 >
-                  {{ remainingSeconds(record) > 0 ? `${remainingSeconds(record)} 秒` : "发送验证码" }}
+                  {{ record.countdown.seconds > 0 ? `${record.countdown.seconds} 秒` : "发送验证码" }}
                 </button>
                 <button
                   type="button"
@@ -375,1092 +375,75 @@
 
 <script setup lang="ts">
 // Vue 组合式 API 基础方法
-import { reactive, ref, onMounted, watch, computed } from "vue";
+import { reactive, ref, onMounted, computed } from "vue";
 // Ant Design Vue 组件与全局提示
 import {
   Dropdown as ADropdown,
   Menu as AMenu,
-  message,
-  Select as ASelect,
-  Modal as AModal,
-  Table as ATable,
-  Switch as ASwitch,
+  Table,
+  Switch,
 } from "ant-design-vue";
-// 时间处理：用于日志时间展示
-import dayjs from "dayjs";
-// 自定义倒计时逻辑
-import { useCountdown } from "@/composables/useCountdown";
+import { FamilySelect, PhaseSelect, ProductSelect } from "@/components/accountControls";
+import type { AccountTable, BooleanSwitch } from "@/components/accountControls";
+import { filterProductOption } from "@/composables/useProductCatalog";
+import { useRedemption } from "@/composables/useRedemption";
+import { useStarDay, isStarDayDate } from "@/composables/useStarDay";
 import {
-  // 查询用户基本信息
-  fetchUserProfile,
-  // 发送短信验证码
-  sendSmsCode,
-  // 短信验证码登录
-  smsLogin,
-  // 查询权益列表
-  fetchProducts,
-  // 领取权益（含转赠）
-  redeemProduct,
-  redeemStarDayProduct,
-  // 手动设置 access_token
-  applyManualToken,
-  // 查询家庭圈成员
-  fetchFamilyMembers,
-  ProductItem,
-  PRODUCT_PHASE_LABEL,
-  PRODUCT_PHASE_LIST,
-  FamilyMember,
-} from "@/services/auth";
+  useAccountLogin, watchAccountProfiles, isPhoneValid, canSubmit, getAccessToken, getTokenText,
+  formatFamilyMember, handleSendSms,
+} from "@/composables/useAccountLogin";
+import { useAccountCards } from "@/composables/useAccountCards";
+import { useRedeemLogs } from "@/composables/useRedeemLogs";
+import { useTokenCopy } from "@/composables/useTokenCopy";
 
-// 账号状态结构定义
-interface AccountState {
-  id: number;
-  phone: string;
-  code: string;
-  sending: boolean;
-  loggingIn: boolean;
-  smsSent: boolean;
-  profile: Record<string, any> | null;
-  cookies: Record<string, string>[];
-  countdown: ReturnType<typeof useCountdown>;
-  selectedProductId: number | null;
-  redeeming: boolean;
-  locked: boolean;
-  showLogin: boolean;
-  manualToken: string;
-  applyingToken: boolean;
-  authMode: "sms" | "manual";
-  transferEnabled: boolean;
-  familyMembers: FamilyMember[];
-  familyLoading: boolean;
-  selectedFamilyId: string | null;
-  starDayRedeeming: boolean;
-}
+import type { StarDayAccountDraft, AccountRow } from "@/types/account";
 
-// 手机号校验正则（中国大陆11位）
-const PHONE_REGEX = /^1[3-9]\d{9}$/;
-let accountId = 1;
+type AccountState = AccountRow<StarDayAccountDraft>;
 
-const STORAGE_KEY = "qqt-login-accounts";
-const LOG_STORAGE_KEY = "qqt-redeem-logs";
-const STAR_DAY_PRODUCT_STORAGE_KEY = "qqt-star-day-product-id";
-// 默认权益分类与默认权益ID
-const DEFAULT_PHASE = "2";
-const DEFAULT_PRODUCT_ID = 3442;
-const DEFAULT_STAR_DAY_PRODUCT_ID = "3537";
-// 判断限流时的提示关键字
-const RATE_LIMIT_KEYWORDS = ["频繁", "稍后再试", "操作过快", "过快"];
-// 领取重试配置
-const MAX_REDEEM_RETRY = 3;
-const RETRY_BASE_DELAY = 320;
-const RETRY_RANDOM_DELAY = 520;
-const BULK_REDEEM_GAP = 0;
-const BULK_REDEEM_JITTER = 0;
-const STAR_DAY_START_DAY = 26;
-const STAR_DAY_END_DAY = 28;
+// 仅桌面端引入表格和开关，移动页面无需加载这些组件。
+const ATable = Table as AccountTable;
+const ASwitch = Switch as BooleanSwitch;
 
-// 权益列表及分组缓存
-const products = ref<ProductItem[]>([]);
-const productGroups = ref<Record<string, ProductItem[]>>({});
-const currentPhase = ref(DEFAULT_PHASE);
-const loadingProducts = ref(false);
-// 领取日志：最多保留100条
-const redeemLogs = ref<
-  {
-    id: number;
-    phone: string;
-    productName: string;
-    success: boolean;
-    msg: string;
-    time: string;
-  }[]
->([]);
+const accounts = ref<AccountState[]>([]);
+const isStarDayMode = computed(() => isStarDayDate());
+const {
+  catalog, addAccount, confirmRemoveAccount, restoreAccounts, persistAccounts, clearCachedAccounts,
+} = useAccountCards(accounts, {
+  lockedByDefault: true,
+  desktop: { isStarDayDate, isStarDayMode },
+  createRow: draft => reactive<StarDayAccountDraft>({ ...draft, starDayRedeeming: false }),
+});
+
+const {
+  products, currentPhase, loadingProducts, phaseOptions, filteredProductsByPhase,
+  fillMissingSelections, loadProductsByPhase, handlePhaseChange, handleProductChange,
+  watchProducts, watchPhase, clearRegularProductSelections,
+} = catalog;
+const { redeemLogs, restoreLogs, appendRedeemLog, clearLogs } = useRedeemLogs();
 // 是否展示领取日志
 const showLogs = ref(false);
 const settingsMenuOpen = ref(false);
-const starDayProductId = ref(DEFAULT_STAR_DAY_PRODUCT_ID);
-const bulkStarDayRedeeming = ref(false);
 const closeSettingsMenu = () => {
   settingsMenuOpen.value = false;
 };
 
-// 短信登录区域折叠
-function toggleLoginArea(account: AccountState) {
-  if (account.authMode !== "sms" || account.profile) return;
-  account.showLogin = !account.showLogin;
-  persistAccounts();
-}
+const {
+  loadInitialProfiles, toggleLoginArea, setAuthMode, refreshFamilyMembers, handleTransferToggle,
+  handleFamilySelect, handleLogin, handleManualToken,
+} = useAccountLogin(persistAccounts, "desktop");
 
-// Promise 版延迟工具
-function wait(ms: number) {
-  return new Promise<void>((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
+const { canRedeem, handleRedeem, handleBulkRedeem, loggedInCount, selectableCount } = useRedemption({
+  accounts, products, appendRedeemLog, persistAccounts,
+  isBlocked: isStarDayDate,
+  closeSettingsMenu,
+  productSource: "default",
+});
 
-// 判断是否触发接口限流
-function isRateLimited(msg?: string, status?: any) {
-  if (status !== undefined && status !== null) {
-    const code = String(status);
-    if (["-40", "-41", "-42", "-43", "-44"].includes(code)) {
-      return true;
-    }
-  }
-  if (!msg) return false;
-  return RATE_LIMIT_KEYWORDS.some((keyword) => msg.includes(keyword));
-}
-
-// 切换账号的登录模式（短信 / TOKEN）
-function setAuthMode(account: AccountState, mode: "sms" | "manual") {
-  if (account.authMode === mode) return;
-  account.authMode = mode;
-  if (mode === "manual") {
-    account.showLogin = false;
-    account.smsSent = false;
-    account.code = "";
-    account.countdown.reset();
-  } else {
-    account.manualToken = "";
-    account.showLogin = true;
-  }
-  if (!account.profile) {
-    persistAccounts();
-  }
-}
-
-// 从用户输入的 Cookie 字符串中提取 access_token
-function extractAccessToken(raw: string): string {
-  if (!raw) return "";
-  const trimmed = raw.trim();
-  if (!trimmed) return "";
-  const segments = trimmed
-    .split(";")
-    .map((segment) => segment.trim())
-    .filter(Boolean);
-  for (const segment of segments) {
-    const equalIndex = segment.indexOf("=");
-    if (equalIndex === -1) continue;
-    const key = segment.slice(0, equalIndex).trim();
-    if (key.toLowerCase() !== "access_token") continue;
-    const valueRaw = segment.slice(equalIndex + 1).trim();
-    if (!valueRaw) continue;
-    try {
-      return decodeURIComponent(valueRaw);
-    } catch {
-      return valueRaw;
-    }
-  }
-  if (trimmed.toLowerCase().startsWith("access_token=")) {
-    const value = trimmed.slice("access_token=".length).trim();
-    if (value) {
-      try {
-        return decodeURIComponent(value);
-      } catch {
-        return value;
-      }
-    }
-  }
-  try {
-    return decodeURIComponent(trimmed);
-  } catch {
-    return trimmed;
-  }
-}
-
-// 格式化家庭圈成员的显示名称
-function formatFamilyMember(member: FamilyMember) {
-  const displayNumber = member.showFamilyMemNum || member.familyMemNum;
-  const name = member.familyMemName ? `（${member.familyMemName}）` : "";
-  return `${displayNumber}${name}`;
-}
-
-// 获取当前权益列表中的默认权益 ID
-function resolveDefaultProductId(list: ProductItem[]) {
-  return (
-    list.find((item) => item.id === DEFAULT_PRODUCT_ID)?.id ??
-    list[0]?.id ??
-    null
-  );
-}
-
-// 始终回退到名创默认权益，避免创建账号或恢复缓存时失效
-function getFallbackProductId(list?: ProductItem[]) {
-  if (isStarDayDate()) {
-    return null;
-  }
-  const sourceList = list ?? products.value;
-  return resolveDefaultProductId(sourceList) ?? DEFAULT_PRODUCT_ID;
-}
-
-function clearRegularProductSelections() {
-  accounts.value.forEach((account) => {
-    account.selectedProductId = null;
-    account.transferEnabled = false;
-    account.selectedFamilyId = null;
-  });
-}
-
-function getStoredStarDayProductId() {
-  return (
-    localStorage.getItem(STAR_DAY_PRODUCT_STORAGE_KEY) ||
-    DEFAULT_STAR_DAY_PRODUCT_ID
-  );
-}
-
-function persistStarDayProductId() {
-  const productId = starDayProductId.value.trim();
-  if (!productId) {
-    starDayProductId.value = DEFAULT_STAR_DAY_PRODUCT_ID;
-  }
-  localStorage.setItem(STAR_DAY_PRODUCT_STORAGE_KEY, starDayProductId.value);
-}
-
-function isStarDayDate(now = dayjs()) {
-  const date = now.date();
-  return date >= STAR_DAY_START_DAY && date <= STAR_DAY_END_DAY;
-}
-
-function getStarDayAvailability(account: AccountState) {
-  if (!getAccessToken(account) || !account.profile) {
-    return {
-      available: false,
-      msg: "请先登录并获取用户信息",
-    };
-  }
-  if (!starDayProductId.value.trim()) {
-    return {
-      available: false,
-      msg: "请先填写星动日权益ID",
-    };
-  }
-  return {
-    available: true,
-    msg: `星动日权益ID ${starDayProductId.value.trim()}`,
-  };
-}
-
-async function refreshFamilyMembers(
-  account: AccountState,
-  { silent = false, force = false } = {}
-) {
-  if (!force && account.familyMembers.length) {
-    return;
-  }
-  const token = getAccessToken(account);
-  if (!token) {
-    account.familyMembers = [];
-    if (!silent) {
-      message.error("请先登录后再获取家庭圈成员");
-    }
-    return;
-  }
-  try {
-    account.familyLoading = true;
-    const resp = await fetchFamilyMembers(token);
-    if (resp.data?.status != 1) {
-      if (!silent) {
-        message.error(resp.data?.msg || "家庭圈成员获取失败");
-      }
-      account.familyMembers = [];
-    } else {
-      const list =
-        (resp.data?.data?.familyList as FamilyMember[]) ||
-        (Array.isArray(resp.data?.familyList)
-          ? (resp.data?.familyList as FamilyMember[])
-          : []);
-      account.familyMembers = Array.isArray(list) ? list : [];
-      if (!account.familyMembers.length && !silent) {
-        message.info("未获取到家庭圈成员");
-      }
-    }
-    if (
-      account.selectedFamilyId &&
-      !account.familyMembers.some(
-        (member) => member.familyMemNum === account.selectedFamilyId
-      )
-    ) {
-      account.selectedFamilyId = null;
-      persistAccounts();
-    }
-  } catch (error: any) {
-    if (!silent) {
-      const msg =
-        error?.response?.data?.msg || "家庭圈成员获取失败，请稍后再试";
-      message.error(msg);
-    }
-    account.familyMembers = [];
-  } finally {
-    account.familyLoading = false;
-  }
-}
-
-async function handleTransferToggle(account: AccountState, checked: boolean) {
-  account.transferEnabled = checked;
-  if (checked) {
-    await refreshFamilyMembers(account, { silent: true });
-    if (!account.familyMembers.length) {
-      message.warning("暂未获取到家庭圈成员");
-      account.transferEnabled = false;
-      account.selectedFamilyId = null;
-    }
-  } else {
-    account.selectedFamilyId = null;
-  }
-  persistAccounts();
-}
-
-// 选择转赠的家庭成员
-function handleFamilySelect(account: AccountState, value?: string) {
-  account.selectedFamilyId = value || null;
-  persistAccounts();
-}
-
-function getAccountLabel(account: AccountState) {
-  return account.phone || `账号 ${account.id}`;
-}
-
-function createAccount(defaultProductId?: number): AccountState {
-  const countdown = useCountdown(60);
-  const selectedProductId = isStarDayDate()
-    ? null
-    : defaultProductId ?? getFallbackProductId();
-  return reactive({
-    id: accountId++,
-    phone: "",
-    code: "",
-    sending: false,
-    loggingIn: false,
-    smsSent: false,
-    profile: null as Record<string, any> | null,
-    cookies: [] as Record<string, string>[],
-    countdown,
-    selectedProductId,
-    redeeming: false,
-    locked: true,
-    showLogin: true,
-    manualToken: "",
-    applyingToken: false,
-    authMode: "sms",
-    transferEnabled: false,
-    familyMembers: [] as FamilyMember[],
-    familyLoading: false,
-    selectedFamilyId: null,
-    starDayRedeeming: false,
-  }) as AccountState;
-}
-
-const accounts = ref<AccountState[]>([createAccount()]);
-
-function serializeAccount(account: AccountState) {
-  return {
-    id: account.id,
-    phone: account.phone,
-    selectedProductId: account.selectedProductId,
-    cookies: account.cookies,
-    locked: account.locked,
-    showLogin: account.showLogin,
-    authMode: account.authMode,
-    transferEnabled: account.transferEnabled,
-    selectedFamilyId: account.selectedFamilyId,
-  };
-}
-
-function persistAccounts() {
-  const payload = accounts.value.map((account) => serializeAccount(account));
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-}
-
-// 保存领取日志信息
-function persistLogs() {
-  localStorage.setItem(LOG_STORAGE_KEY, JSON.stringify(redeemLogs.value));
-}
-
-// 恢复账号数据
-function restoreAccounts() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return;
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed) || !parsed.length) return;
-    accounts.value = parsed.map((item: any) => {
-      const countdown = useCountdown(60);
-      const locked = item.locked !== false;
-      const fallbackProductId = getFallbackProductId();
-      const selectedProductId = isStarDayDate()
-        ? null
-        : locked
-        ? fallbackProductId
-        : item.selectedProductId ?? fallbackProductId;
-      const state = reactive({
-        id: item.id || accountId++,
-        phone: item.phone || "",
-        code: "",
-        sending: false,
-        loggingIn: false,
-        smsSent: false,
-        profile: null as Record<string, any> | null,
-        cookies: item.cookies || [],
-        countdown,
-        selectedProductId,
-        redeeming: false,
-        locked,
-        showLogin:
-          typeof item.showLogin === "boolean" ? item.showLogin : true,
-        manualToken: "",
-        applyingToken: false,
-        authMode: item.authMode === "manual" ? "manual" : "sms",
-        transferEnabled: isStarDayDate() ? false : Boolean(item.transferEnabled),
-        familyMembers: [] as FamilyMember[],
-        familyLoading: false,
-        selectedFamilyId: isStarDayDate() ? null : item.selectedFamilyId || null,
-        starDayRedeeming: false,
-      }) as AccountState;
-      return state;
-    });
-    if (accounts.value.length) {
-      accountId = Math.max(...accounts.value.map((x) => x.id)) + 1;
-    }
-  } catch (error) {
-    console.warn("[storage] restore error", error);
-  }
-}
-
-// 恢复领取日志数据
-function restoreLogs() {
-  try {
-    const raw = localStorage.getItem(LOG_STORAGE_KEY);
-    if (!raw) return;
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) {
-      redeemLogs.value = parsed;
-    }
-  } catch (error) {
-    console.warn("[logs] restore error", error);
-  }
-}
-
-// 新增一个登录账号卡片
-function addAccount(defaultProductId?: number) {
-  const initialProductId = isStarDayDate()
-    ? undefined
-    : defaultProductId ?? getFallbackProductId();
-  accounts.value.unshift(createAccount(initialProductId));
-  message.info("已新增账号卡片");
-  persistAccounts();
-}
-
-// 删除指定账号
-function removeAccount(id: number) {
-  accounts.value = accounts.value.filter((item) => item.id !== id);
-  message.success("已移除账号卡片");
-  persistAccounts();
-}
-
-function confirmRemoveAccount(account: AccountState) {
-  const label = getAccountLabel(account);
-  AModal.confirm({
-    title: "确认移除账号",
-    content: `确定要移除 ${label} 吗？移除后需要重新登录。`,
-    okText: "确认移除",
-    cancelText: "取消",
-    onOk: () => removeAccount(account.id),
-  });
-}
-
-// 获取验证码按钮倒计时剩余秒数
-function remainingSeconds(account: AccountState) {
-  return account.countdown.seconds.value;
-}
-
-// 校验手机号格式
-function isPhoneValid(account: AccountState) {
-  return PHONE_REGEX.test(account.phone);
-}
-
-// 校验验证码长度
-function isCodeValid(account: AccountState) {
-  return account.code.length === 6;
-}
-
-// 从 cookie 列表中读取 access_token
-function getAccessToken(account: AccountState) {
-  const tokenItem = account.cookies.find((item) => item.access_token);
-  return tokenItem?.access_token || "";
-}
-
-// 拼接用于复制的 token 文本
-function getTokenText(account: AccountState) {
-  const token = getAccessToken(account);
-  return token ? `access_token=${token}` : "";
-}
-
-// 校验短信登录按钮是否可用
-function canSubmit(account: AccountState) {
-  return (
-    isPhoneValid(account) &&
-    isCodeValid(account) &&
-    account.smsSent &&
-    !account.loggingIn
-  );
-}
-
-// 判断领取按钮是否可用
-// 判断领取按钮是否可用
-function canRedeem(account: AccountState) {
-  return (
-    !isStarDayDate() &&
-    Boolean(getAccessToken(account)) &&
-    Boolean(account.selectedProductId) &&
-    Boolean(account.profile) &&
-    (!account.transferEnabled || Boolean(account.selectedFamilyId))
-  );
-}
-
-function canStartStarDayRedeem(account: AccountState) {
-  return (
-    Boolean(getAccessToken(account)) &&
-    Boolean(account.profile) &&
-    Boolean(starDayProductId.value.trim()) &&
-    !account.starDayRedeeming &&
-    !bulkStarDayRedeeming.value
-  );
-}
-
-// 发送短信验证码请求
-async function handleSendSms(account: AccountState) {
-  if (!isPhoneValid(account)) {
-    message.error("请输入正确的中国移动手机号");
-    return;
-  }
-  try {
-    account.sending = true;
-    await sendSmsCode(account.phone);
-    account.smsSent = true;
-    account.countdown.reset();
-    account.countdown.start();
-    message.success("验证码已发送");
-    console.log("[sms-send-success]", dayjs().format("YYYY-MM-DD HH:mm:ss"));
-  } catch (error: any) {
-    const msg = error?.response?.data?.msg || "验证码发送失败，请稍后重试";
-    message.error(msg);
-    account.countdown.reset();
-    account.smsSent = false;
-  } finally {
-    account.sending = false;
-  }
-}
-
-async function handleLogin(account: AccountState) {
-  if (!canSubmit(account)) {
-    message.error("请填写正确的手机号并输入验证码");
-    return;
-  }
-  try {
-    account.loggingIn = true;
-    const resp = await smsLogin(account.phone, account.code);
-    if (resp.data?.status == 1) {
-      account.cookies = resp.data?.cookies || [];
-      account.smsSent = false;
-      account.countdown.reset();
-      const token = getAccessToken(account);
-      if (token) {
-        const profileResp = await fetchUserProfile(token);
-        account.profile = profileResp.data?.data || null;
-      } else {
-        account.profile = null;
-        message.warning("登录成功，但未获取到 access_token");
-      }
-      message.success("登录成功");
-      if (account.transferEnabled) {
-        await refreshFamilyMembers(account, { silent: true, force: true });
-      }
-    } else {
-      account.cookies = [];
-      const msg = resp.data?.msg || "登录失败，请检查验证码";
-      message.error(msg);
-    }
-    persistAccounts();
-  } catch (error: any) {
-    account.cookies = [];
-    const msg = error?.response?.data?.msg || "登录异常，请稍后重试";
-    message.error(msg);
-  } finally {
-    account.loggingIn = false;
-  }
-}
-
-async function handleManualToken(account: AccountState) {
-  const rawInput = account.manualToken.trim();
-  account.manualToken = rawInput;
-  if (account.authMode !== "manual" || account.profile) {
-    message.info("请先切换到TOKEN登录模式");
-    return;
-  }
-  const accessToken = extractAccessToken(rawInput);
-  if (!accessToken) {
-    message.error("未解析到有效的 access_token");
-    return;
-  }
-  try {
-    account.applyingToken = true;
-    const resp = await applyManualToken(accessToken);
-    if (resp.data?.status == 1) {
-      const cookies =
-        resp.data?.cookies && resp.data.cookies.length
-          ? resp.data.cookies
-          : [{ access_token: accessToken }];
-      account.cookies = cookies;
-      account.smsSent = false;
-      account.countdown.reset();
-      const token = getAccessToken(account);
-      if (token) {
-        const profileResp = await fetchUserProfile(token);
-        if (profileResp.data?.data) {
-          account.profile = profileResp.data.data;
-          message.success("TOKEN验证成功");
-        } else {
-          account.profile = null;
-          const msg =
-            profileResp.data?.msg || "TOKEN已设置，获取用户信息失败";
-          message.warning(msg);
-        }
-      } else {
-        account.profile = null;
-        message.warning("未能解析到 access_token");
-      }
-      account.showLogin = false;
-      if (account.transferEnabled) {
-        await refreshFamilyMembers(account, { silent: true, force: true });
-      }
-      persistAccounts();
-    } else {
-      const msg = resp.data?.msg || "TOKEN设置失败";
-      message.error(msg);
-    }
-  } catch (error: any) {
-    const msg =
-      error?.response?.data?.msg || "TOKEN设置异常，请稍后重试";
-    message.error(msg);
-  } finally {
-    account.applyingToken = false;
-  }
-}
-
-type RedeemAttemptResult = {
-  success: boolean;
-  msg: string;
-  account: AccountState;
-  rateLimited: boolean;
-  product?: ProductItem;
-  status?: any;
-};
-
-type RedeemFinalResult = RedeemAttemptResult & {
-  attempts: number;
-};
-
-// 发起一次权益领取请求（自动拼接转赠参数）
-async function redeemAccountOnce(
-  account: AccountState
-): Promise<RedeemAttemptResult> {
-  const token = getAccessToken(account);
-  if (!token) {
-    return {
-      success: false,
-      msg: "请先登录后再领取",
-      account,
-      rateLimited: false,
-    };
-  }
-  const product = products.value.find(
-    (item) => item.id === account.selectedProductId
-  );
-  if (!product) {
-    return {
-      success: false,
-      msg: "请选择有效的权益",
-      account,
-      rateLimited: false,
-    };
-  }
-  if (account.transferEnabled && !account.selectedFamilyId) {
-    return {
-      success: false,
-      msg: "请先选择转赠的家庭圈成员",
-      account,
-      rateLimited: false,
-      product,
-    };
-  }
-  try {
-    const resp = await redeemProduct({
-      // productId: account.selectedProductId,
-      productId: 3442,
-      isRandom: product.isRandom ? 1 : 0,
-      sourece: 1,
-      receivePhone:
-        account.transferEnabled && account.selectedFamilyId
-          ? account.selectedFamilyId
-          : "",
-    }, token);
-    const status = resp.data?.status;
-    const success = status == 1;
-    const msg =
-      resp.data?.msg || (success ? "领取成功" : "领取失败，请稍后再试");
-    return {
-      success,
-      msg,
-      account,
-      rateLimited: !success && isRateLimited(msg, status),
-      product,
-      status,
-    };
-  } catch (error: any) {
-    const msg =
-      error?.response?.data?.msg || "权益领取失败，请稍后再试";
-    return {
-      success: false,
-      msg,
-      account,
-      rateLimited: isRateLimited(msg),
-      product,
-    };
-  }
-}
-
-// 对单个账号执行领取并带重试策略
-async function redeemWithRetry(
-  account: AccountState,
-  options: { silent?: boolean } = {}
-): Promise<RedeemFinalResult> {
-  const { silent = false } = options;
-  const phoneLabel = account.phone || `账号 ${account.id}`;
-  let attempts = 0;
-  let result: RedeemAttemptResult = {
-    success: false,
-    msg: "请选择有效的权益",
-    account,
-    rateLimited: false,
-  };
-
-  if (!canRedeem(account)) {
-    if (!silent) message.error("请先登录并选择要领取的权益");
-    return { ...result, msg: "未满足领取条件", attempts };
-  }
-
-  account.redeeming = true;
-  try {
-    do {
-      attempts += 1;
-      result = await redeemAccountOnce(account);
-      if (!result.rateLimited || attempts >= MAX_REDEEM_RETRY) {
-        break;
-      }
-      if (!silent) {
-        message.warning(
-          `${phoneLabel}：${result.msg || "请求频繁"}，准备重试 (${attempts}/${MAX_REDEEM_RETRY})`
-        );
-      }
-      await wait(
-        RETRY_BASE_DELAY + Math.random() * RETRY_RANDOM_DELAY
-      );
-    } while (attempts < MAX_REDEEM_RETRY);
-  } finally {
-    account.redeeming = false;
-  }
-
-  const product =
-    result.product ||
-    products.value.find((item) => item.id === account.selectedProductId);
-
-  const memberLabel =
-    account.transferEnabled && account.selectedFamilyId
-      ? (() => {
-          const member =
-            account.familyMembers.find(
-              (item) => item.familyMemNum === account.selectedFamilyId
-            ) ||
-            ({
-              familyMemNum: account.selectedFamilyId,
-              showFamilyMemNum: account.selectedFamilyId,
-              familyMemName: "",
-            } as FamilyMember);
-          return `（转赠给 ${formatFamilyMember(member)}）`;
-        })()
-      : "";
-  const baseMsg =
-    result.msg || (result.success ? "领取成功" : "领取失败，请稍后再试");
-  const finalMsg = `${baseMsg}${memberLabel}`;
-  const logMsg =
-    attempts > 1 ? `${finalMsg}（共尝试${attempts}次）` : finalMsg;
-
-  appendRedeemLog(account, product, result.success, logMsg);
-  persistAccounts();
-
-  if (!silent) {
-    if (result.success) {
-      message.success(finalMsg);
-    } else if (result.rateLimited) {
-      message.warning(finalMsg);
-    } else {
-      message.error(finalMsg);
-    }
-  }
-
-  const finalResult: RedeemFinalResult = {
-    ...result,
-    msg: finalMsg,
-    attempts,
-    product,
-  };
-  return finalResult;
-}
-
-async function redeemStarDayAccountOnce(
-  account: AccountState
-): Promise<RedeemAttemptResult> {
-  const token = getAccessToken(account);
-  const availability = getStarDayAvailability(account);
-  const productId = starDayProductId.value.trim();
-  const product = {
-    id: Number(productId) || 0,
-    qyName: `星动日权益 ID ${productId}`,
-    stock: 0,
-    transferable: 0,
-    levelable: "",
-    phase: "star-day",
-    isRandom: false,
-    status: 0,
-  } as ProductItem;
-
-  if (!token || !availability.available) {
-    return {
-      success: false,
-      msg: availability.msg,
-      account,
-      rateLimited: false,
-      product,
-    };
-  }
-
-  try {
-    const numericProductId = Number(productId);
-    const resp = await redeemStarDayProduct({ productId: numericProductId }, token);
-    const status = resp.data?.status;
-    const success = status == 1;
-    const msg =
-      resp.data?.msg || (success ? "星动日权益领取成功" : "星动日权益领取失败");
-    return {
-      success,
-      msg,
-      account,
-      rateLimited: !success && isRateLimited(msg, status),
-      product,
-      status,
-    };
-  } catch (error: any) {
-    const msg =
-      error?.response?.data?.msg || "星动日权益领取失败，请稍后再试";
-    return {
-      success: false,
-      msg,
-      account,
-      rateLimited: isRateLimited(msg),
-      product,
-    };
-  }
-}
-
-async function redeemStarDayWithRetry(
-  account: AccountState,
-  options: { silent?: boolean } = {}
-): Promise<RedeemFinalResult> {
-  const { silent = false } = options;
-  const phoneLabel = account.phone || `账号 ${account.id}`;
-  let attempts = 0;
-  let result: RedeemAttemptResult = {
-    success: false,
-    msg: "未满足星动日领取条件",
-    account,
-    rateLimited: false,
-  };
-
-  const availability = getStarDayAvailability(account);
-  if (!availability.available) {
-    if (!silent) message.warning(availability.msg);
-    return { ...result, msg: availability.msg, attempts };
-  }
-
-  account.starDayRedeeming = true;
-  try {
-    do {
-      attempts += 1;
-      result = await redeemStarDayAccountOnce(account);
-      if (!result.rateLimited || attempts >= MAX_REDEEM_RETRY) {
-        break;
-      }
-      if (!silent) {
-        message.warning(
-          `${phoneLabel}：${result.msg || "请求频繁"}，准备重试 (${attempts}/${MAX_REDEEM_RETRY})`
-        );
-      }
-      await wait(RETRY_BASE_DELAY + Math.random() * RETRY_RANDOM_DELAY);
-    } while (attempts < MAX_REDEEM_RETRY);
-  } finally {
-    account.starDayRedeeming = false;
-  }
-
-  const baseMsg =
-    result.msg ||
-    (result.success ? "星动日权益领取成功" : "星动日权益领取失败");
-  const logMsg = attempts > 1 ? `${baseMsg}（共尝试${attempts}次）` : baseMsg;
-
-  appendRedeemLog(account, result.product, result.success, logMsg);
-  persistAccounts();
-
-  if (!silent) {
-    if (result.success) {
-      message.success(baseMsg);
-    } else if (result.rateLimited) {
-      message.warning(baseMsg);
-    } else {
-      message.error(baseMsg);
-    }
-  }
-
-  return {
-    ...result,
-    msg: baseMsg,
-    attempts,
-  };
-}
-
-// 单个账号领取入口
-async function handleRedeem(account: AccountState) {
-  if (!canRedeem(account)) {
-    if (account.transferEnabled && !account.selectedFamilyId) {
-      message.error("请选择要转赠的家庭圈成员");
-    } else {
-      message.error("请先登录并选择要领取的权益");
-    }
-    return;
-  }
-  const confirmed = await confirmNonDefaultProduct(account);
-  if (!confirmed) {
-    message.info("已取消领取操作");
-    return;
-  }
-  await redeemWithRetry(account);
-}
-
-async function handleStarDayRedeem(account: AccountState) {
-  persistStarDayProductId();
-  await redeemStarDayWithRetry(account);
-}
-
-// 一键领取入口（并发模式）
-// 一键领取入口（并发模式）
-async function handleBulkRedeem() {
-  const targets = accounts.value.filter((account) => canRedeem(account));
-  if (!targets.length) {
-    message.info("请先完成登录并选择权益");
-    closeSettingsMenu();
-    return;
-  }
-  const bulkConfirmed = await confirmBulkNonDefaultProducts(targets);
-  if (!bulkConfirmed) {
-    message.info("已取消批量领取");
-    closeSettingsMenu();
-    return;
-  }
-  message.loading({
-    content: "批量领取中...",
-    key: "bulk-redeem",
-    duration: 0,
-  });
-  const tasks = targets.map((account, index) =>
-    (async () => {
-      if (index > 0 && BULK_REDEEM_GAP > 0) {
-        await wait(BULK_REDEEM_GAP + Math.random() * BULK_REDEEM_JITTER);
-      }
-      return redeemWithRetry(account, { silent: true });
-    })()
-  );
-  const results = await Promise.all(tasks);
-  closeSettingsMenu();
-  message.destroy("bulk-redeem");
-  results.forEach((result) => {
-    const account = result.account;
-    const phone = account.phone || `账号 ${account.id}`;
-    const attemptsText =
-      result.attempts && result.attempts > 1
-        ? `（尝试${result.attempts}次）`
-        : "";
-    if (result.success) {
-      message.success(`${phone}：${result.msg}${attemptsText}`);
-    } else if (result.rateLimited) {
-      message.warning(`${phone}：${result.msg}${attemptsText}`);
-    } else {
-      message.error(`${phone}：${result.msg}${attemptsText}`);
-    }
-  });
-  persistAccounts();
-}
-
-async function handleBulkStarDayRedeem() {
-  persistStarDayProductId();
-  const targets = accounts.value.filter((account) =>
-    canStartStarDayRedeem(account)
-  );
-  if (!targets.length) {
-    message.info("请先完成登录并填写星动日权益ID");
-    return;
-  }
-  const unavailable = targets.filter(
-    (account) => !getStarDayAvailability(account).available
-  );
-  if (unavailable.length) {
-    const first = unavailable[0];
-    message.warning(`${getAccountLabel(first)}：${getStarDayAvailability(first).msg}`);
-    return;
-  }
-
-  bulkStarDayRedeeming.value = true;
-  message.loading({
-    content: "星动日批量领取中...",
-    key: "bulk-star-day-redeem",
-    duration: 0,
-  });
-  try {
-    const tasks = targets.map((account, index) =>
-      (async () => {
-        if (index > 0 && BULK_REDEEM_GAP > 0) {
-          await wait(BULK_REDEEM_GAP + Math.random() * BULK_REDEEM_JITTER);
-        }
-        return redeemStarDayWithRetry(account, { silent: true });
-      })()
-    );
-    const results = await Promise.all(tasks);
-    results.forEach((result) => {
-      const account = result.account;
-      const phone = account.phone || `账号 ${account.id}`;
-      const attemptsText =
-        result.attempts && result.attempts > 1
-          ? `（尝试${result.attempts}次）`
-          : "";
-      if (result.success) {
-        message.success(`${phone}：${result.msg}${attemptsText}`);
-      } else if (result.rateLimited) {
-        message.warning(`${phone}：${result.msg}${attemptsText}`);
-      } else {
-        message.error(`${phone}：${result.msg}${attemptsText}`);
-      }
-    });
-  } finally {
-    message.destroy("bulk-star-day-redeem");
-    bulkStarDayRedeeming.value = false;
-  }
-}
+const {
+  starDayTimeText, starDayStartableCount, starDayStatusText,
+  starDayProductId, bulkStarDayRedeeming, getStoredStarDayProductId, persistStarDayProductId,
+  canStartStarDayRedeem, handleStarDayRedeem, handleBulkStarDayRedeem,
+} = useStarDay({ accounts, appendRedeemLog, persistAccounts });
 
 function handleFloatingBulkRedeem() {
   if (isStarDayMode.value) {
@@ -1470,116 +453,11 @@ function handleFloatingBulkRedeem() {
   handleBulkRedeem();
 }
 
-// 写入领取日志记录
-function appendRedeemLog(
-  account: AccountState,
-  product: ProductItem | undefined,
-  success: boolean,
-  msg: string
-) {
-  const entry = {
-    id: account.id,
-    phone: account.phone || `账号 ${account.id}`,
-    productName: product?.qyName || "",
-    success,
-    msg,
-    time: dayjs().format("YYYY-MM-DD HH:mm:ss"),
-  };
-  redeemLogs.value.unshift(entry);
-  redeemLogs.value = redeemLogs.value.slice(0, 100);
-  persistLogs();
-}
-
-// 清除所有领取日志
-function clearLogs() {
-  redeemLogs.value = [];
-  persistLogs();
-  message.success("已清空领取日志");
-}
-
-// 降级复制实现，兼容旧环境
-function legacyCopy(text: string) {
-  const input = document.createElement("input");
-  input.value = text;
-  input.style.position = "absolute";
-  input.style.left = "-9999px";
-  document.body.appendChild(input);
-  input.select();
-  input.setSelectionRange(0, text.length);
-  const success = document.execCommand("copy");
-  document.body.removeChild(input);
-  return success;
-}
-
-function confirmNonDefaultProduct(account: AccountState) {
-  if (
-    !account.selectedProductId ||
-    account.selectedProductId === DEFAULT_PRODUCT_ID
-  ) {
-    return Promise.resolve(true);
-  }
-  const label = getAccountLabel(account);
-  return new Promise<boolean>((resolve) => {
-    AModal.confirm({
-      title: "确认领取非名创优品权益",
-      content: `${label} 当前选择的权益不是名创优品（ID 3442），是否继续领取？`,
-      okText: "继续领取",
-      cancelText: "取消",
-      onOk: () => resolve(true),
-      onCancel: () => resolve(false),
-    });
-  });
-}
-
-function confirmBulkNonDefaultProducts(targets: AccountState[]) {
-  const nonDefault = targets.filter(
-    (account) =>
-      account.selectedProductId && account.selectedProductId !== DEFAULT_PRODUCT_ID
-  );
-  if (!nonDefault.length) {
-    return Promise.resolve(true);
-  }
-  const names = nonDefault
-    .slice(0, 5)
-    .map((account) => getAccountLabel(account))
-    .join("、");
-  const extra =
-    nonDefault.length > 5 ? ` 等 ${nonDefault.length} 个账号` : "";
-  return new Promise<boolean>((resolve) => {
-    AModal.confirm({
-      title: "确认批量领取非名创优品权益",
-      content: `以下账号选择的权益不是名创优品（ID 3442）：${names}${extra}，是否继续批量领取？`,
-      okText: "继续领取",
-      cancelText: "取消",
-      onOk: () => resolve(true),
-      onCancel: () => resolve(false),
-    });
-  });
-}
-
-// 复制 access_token 到剪贴板
-async function copyToken(account: AccountState) {
-  const tokenText = getTokenText(account);
-  if (!tokenText) return;
-  try {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(tokenText);
-    } else {
-      const ok = legacyCopy(tokenText);
-      if (!ok) throw new Error("fallback failed");
-    }
-    message.success("复制成功");
-    persistAccounts();
-  } catch (error) {
-    message.error("复制失败，请手动复制");
-  }
-}
+const { copyToken } = useTokenCopy(persistAccounts, "input");
 
 // 清除所有账号缓存并重置
 function clearCache() {
-  localStorage.removeItem(STORAGE_KEY);
-  accounts.value = [createAccount(isStarDayDate() ? undefined : getFallbackProductId() ?? undefined)];
-  message.success("已清除本地缓存");
+  clearCachedAccounts();
   closeSettingsMenu();
 }
 
@@ -1588,35 +466,6 @@ function toggleLogs() {
   showLogs.value = !showLogs.value;
   if (showLogs.value) {
     closeSettingsMenu();
-  }
-}
-
-async function loadProductsByPhase(phase: string) {
-  if (isStarDayDate()) {
-    products.value = [];
-    return;
-  }
-  if (productGroups.value[phase]) {
-    products.value = productGroups.value[phase];
-    return;
-  }
-  try {
-    loadingProducts.value = true;
-    const resp = await fetchProducts(phase);
-    if (resp.data?.status == 1) {
-      const list = resp.data?.data?.prodList || [];
-      console.log(list);
-      productGroups.value[phase] = list;
-      products.value = list;
-    } else {
-      message.error(resp.data?.msg || `权益列表(${phase})获取失败`);
-      products.value = [];
-    }
-  } catch (error) {
-    message.error("权益列表获取失败，请稍后再试");
-    products.value = [];
-  } finally {
-    loadingProducts.value = false;
   }
 }
 
@@ -1629,126 +478,33 @@ onMounted(async () => {
     persistAccounts();
   } else {
     await loadProductsByPhase(currentPhase.value);
-    const defaultId = getFallbackProductId(products.value);
-    accounts.value.forEach((account) => {
-      if (!account.selectedProductId && defaultId) {
-        account.selectedProductId = defaultId;
-      }
-    });
+    fillMissingSelections();
   }
-  try {
-    await Promise.all(
-      accounts.value.map(async (account) => {
-        const token = getAccessToken(account);
-        if (!token) {
-          account.profile = null;
-          return;
-        }
-        try {
-          const profileResp = await fetchUserProfile(token);
-          account.profile = profileResp.data?.data || null;
-        } catch (error) {
-          console.warn("[auto-profile-token]", error);
-        }
-        if (account.transferEnabled) {
-          await refreshFamilyMembers(account, { silent: true });
-        }
-      })
-    );
-  } catch (error) {
-    console.warn("[auto-profile-token]", error);
-  }
+  await loadInitialProfiles(accounts.value);
 });
 
 // 权益数据更新时，补齐账号的默认权益
-watch(products, (list) => {
-  if (isStarDayDate()) {
-    clearRegularProductSelections();
-    persistAccounts();
-    return;
-  }
-  if (!list.length) return;
-  const defaultId = resolveDefaultProductId(list);
-  accounts.value.forEach((account) => {
-    const exists = list.some((item) => item.id === account.selectedProductId);
-    if (!exists) {
-      account.selectedProductId = defaultId;
-    }
-  });
-  persistAccounts();
-});
+watchProducts();
 
 // 监听 token 变化，自动刷新用户信息与家庭圈
-watch(
-  () => accounts.value.map((account) => getAccessToken(account)),
-  async () => {
-    await Promise.all(
-      accounts.value.map(async (account) => {
-        const token = getAccessToken(account);
-        if (!token) {
-          account.profile = null;
-          return;
-        }
-        try {
-          const profileResp = await fetchUserProfile(token);
-          account.profile = profileResp.data?.data || null;
-          if (account.transferEnabled && account.profile) {
-            await refreshFamilyMembers(account, { silent: true });
-          }
-        } catch (error) {
-          console.warn("[auto-profile-token]", error);
-        }
-      })
-    );
-  }
-);
-
-// 供权益类型下拉使用的选项列表
-const phaseOptions = computed(() =>
-  PRODUCT_PHASE_LIST.map((phase) => ({
-    value: phase,
-    label: PRODUCT_PHASE_LABEL[phase],
-  }))
-);
-
-const isStarDayMode = computed(() => isStarDayDate());
-
-// 当前分类下的权益列表
-const filteredProductsByPhase = computed(() => {
-  if (isStarDayMode.value) {
-    return [];
-  }
-  const phase = currentPhase.value;
-  return productGroups.value[phase] || [];
-});
-
-// 结构化权益选项（预留给后续扩展）
-const groupedOptions = computed(() => {
-  return [
-    {
-      phase: currentPhase.value,
-      label: PRODUCT_PHASE_LABEL[currentPhase.value] || "权益",
-      items: filteredProductsByPhase.value,
-    },
-  ];
-});
+watchAccountProfiles(accounts, refreshFamilyMembers);
 
 const tableColumns = computed(() => [
-  { title: "序号", dataIndex: "index", key: "index", width: 80, align: "center" },
-  { title: "状态", dataIndex: "status", key: "status", width: 120, align: "center" },
-  { title: "手机号/验证码", dataIndex: "sms", key: "sms", width: 280, align: "center"  },
-  { title: "TOKEN登录", dataIndex: "tokenInput", key: "tokenInput", width: 320, align: "center" },
-  { title: "TOKEN展示", dataIndex: "tokenDisplay", key: "tokenDisplay", width: 420, align: "center" },
+  { title: "序号", dataIndex: "index", key: "index", width: 80, align: "center" as const },
+  { title: "状态", dataIndex: "status", key: "status", width: 120, align: "center" as const },
+  { title: "手机号/验证码", dataIndex: "sms", key: "sms", width: 280, align: "center" as const  },
+  { title: "TOKEN登录", dataIndex: "tokenInput", key: "tokenInput", width: 320, align: "center" as const },
+  { title: "TOKEN展示", dataIndex: "tokenDisplay", key: "tokenDisplay", width: 420, align: "center" as const },
   ...(
     isStarDayMode.value
       ? []
       : [
-          { title: "转赠", dataIndex: "transfer", key: "transfer", width: 120, align: "center" },
-          { title: "家庭圈成员", dataIndex: "family", key: "family", width: 260, align: "center" },
-          { title: "权益选择", dataIndex: "product", key: "product", width: 260, align: "center" },
+          { title: "转赠", dataIndex: "transfer", key: "transfer", width: 120, align: "center" as const },
+          { title: "家庭圈成员", dataIndex: "family", key: "family", width: 260, align: "center" as const },
+          { title: "权益选择", dataIndex: "product", key: "product", width: 260, align: "center" as const },
         ]
   ),
-  { title: "登录方式", dataIndex: "mode", key: "mode", width: 120, align: "center" },
+  { title: "登录方式", dataIndex: "mode", key: "mode", width: 120, align: "center" as const },
   {
     title: "操作",
     dataIndex: "actions",
@@ -1768,111 +524,9 @@ const tableScroll = computed(() => {
   };
 });
 
-watch(currentPhase, (phase) => {
-  if (isStarDayDate()) {
-    clearRegularProductSelections();
-    persistAccounts();
-    return;
-  }
-  loadProductsByPhase(phase).then(() => {
-    const list = productGroups.value[phase] || [];
-    const defaultId = resolveDefaultProductId(list);
-    accounts.value.forEach((account) => {
-      const exists = list.some(
-        (item) => item.id === account.selectedProductId
-      );
-      if (!exists) {
-        account.selectedProductId = defaultId;
-      }
-    });
-    persistAccounts();
-  });
-});
+watchPhase();
 
-const loggedInCount = computed(() =>
-  accounts.value.filter((account) => Boolean(getAccessToken(account))).length
-);
-
-const selectableCount = computed(() =>
-  accounts.value.filter((account) => canRedeem(account)).length
-);
-
-const starDayStartableCount = computed(() =>
-  accounts.value.filter((account) => canStartStarDayRedeem(account)).length
-);
-
-const starDayStatusText = computed(() =>
-  "星动日固定ID领取"
-);
-
-const starDayTimeText = computed(() => {
-  const loggedAccount = accounts.value.find((account) => account.profile);
-  if (!loggedAccount) {
-    return "登录后点击即发送领取请求";
-  }
-  return `当前示例账号网龄${loggedAccount.profile?.netAge ?? "-"}，点击即发送领取请求`;
-});
-
-// 用户切换权益分类时的处理逻辑
-async function handlePhaseChange(value: string) {
-  if (isStarDayDate()) {
-    clearRegularProductSelections();
-    persistAccounts();
-    return;
-  }
-  if (currentPhase.value === value) return;
-  currentPhase.value = value;
-  await loadProductsByPhase(value);
-  const list = productGroups.value[value] || [];
-  const defaultId = resolveDefaultProductId(list);
-  accounts.value.forEach((account) => {
-    const exists = list.some(
-      (item) => item.id === account.selectedProductId
-    );
-    if (!exists) {
-      account.selectedProductId = defaultId;
-    }
-  });
-  persistAccounts();
-}
-
-// 手动指定权益时更新账号配置
-function handleProductChange(account: AccountState, value: number) {
-  if (isStarDayDate()) {
-    account.selectedProductId = null;
-    persistAccounts();
-    return;
-  }
-  account.selectedProductId = value;
-  persistAccounts();
-}
-
-// 权益下拉搜索过滤
-function filterProductOption(input: string, option: any) {
-  const text = option?.label || option?.children || "";
-  return text.toLowerCase().includes(input.toLowerCase());
-}
-
-watch(
-  () => accounts.value.map((account) => getAccessToken(account)),
-  async () => {
-    await Promise.all(
-      accounts.value.map(async (account) => {
-        const token = getAccessToken(account);
-        if (!token) {
-          account.profile = null;
-          return;
-        }
-        try {
-          const profileResp = await fetchUserProfile(token);
-          account.profile = profileResp.data?.data || null;
-        } catch (error) {
-          console.warn("[auto-profile-token]", error);
-        }
-      })
-    );
-  }
-);
+watchAccountProfiles(accounts);
 </script>
 
 <style scoped>

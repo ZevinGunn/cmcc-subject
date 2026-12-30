@@ -77,10 +77,18 @@ export async function loadXdrPrizeMap(): Promise<Record<string, string>> {
   }
 }
 
-export function extractXdrReceive(payload: unknown): {
+type XdrReceive = {
   prodList: number[]
   enjoycollectabletimes?: number
-} | null {
+}
+
+export type XdrCache = Record<string, XdrReceive & { updatedAt?: string }>
+
+export function updateXdrCache(previous: XdrCache, id: string, parsed: XdrReceive): XdrCache {
+  return { ...previous, [id]: { ...parsed, updatedAt: new Date().toISOString() } }
+}
+
+export function extractXdrReceive(payload: unknown): XdrReceive | null {
   if (!payload || typeof payload !== 'object') return null
   const obj = payload as XdrReceivePayload
   const data = obj.data

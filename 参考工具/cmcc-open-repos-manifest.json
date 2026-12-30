@@ -1,0 +1,172 @@
+{
+  "generated_on": "2026-11-21",
+  "reference_root": "/Users/ZevinGunn/.local/share/cmcc-activity-reference",
+  "external_root": "/Users/ZevinGunn/.local/share/cmcc-activity-reference/externals",
+  "scope": "公开源码和公开文档的本地静态分析，不执行第三方任务，不导入真实凭据",
+  "sources": [
+    {
+      "local_path": "/Users/ZevinGunn/.local/share/cmcc-activity-reference/externals/mli84_cmcc_auto_checkin",
+      "source_url": "https://github.com/mli84/cmcc-auto-checkin.git",
+      "branch": "main",
+      "commit": "6d72c7afa2965471ee95802286c69b02249c93e2",
+      "commit_date": "2026-11-20T23:39:48+08:00",
+      "analysis_scope": "完整本地克隆",
+      "id": "mli84_cmcc_auto_checkin",
+      "category": "中国移动 / 灵犀参考",
+      "role": "主协议对照",
+      "license_observation": "未发现 LICENSE 文件",
+      "recommendation": "优先作为中国移动 App 活动、autoLogin 会话轮换和任务脚本的静态参考"
+    },
+    {
+      "local_path": "/Users/ZevinGunn/.local/share/cmcc-activity-reference/externals/rex_du_cmcc_auto_web",
+      "source_url": "https://github.com/Rex-Du/cmcc-auto-web.git",
+      "branch": "main",
+      "commit": "7ae5f666d2aa0618be6a6fd26e8410b4416dbb39",
+      "commit_date": "2026-10-12T00:12:07+08:00",
+      "analysis_scope": "完整本地克隆",
+      "id": "rex_du_cmcc_auto_web",
+      "category": "中国移动 / 灵犀参考",
+      "role": "旧分支对照",
+      "license_observation": "未发现 LICENSE 文件",
+      "recommendation": "只保留用于与 mli84 的历史差异对照"
+    },
+    {
+      "local_path": "/Users/ZevinGunn/.local/share/cmcc-activity-reference/externals/china_telecom_operators_chinamobile",
+      "source_url": "https://github.com/ChinaTelecomOperators/ChinaMobile.git",
+      "branch": "main",
+      "commit": "eb3191f9f402a3e4a9005f8b651e65861dc60ab0",
+      "commit_date": "2024-11-15T14:05:39+08:00",
+      "analysis_scope": "完整本地克隆",
+      "id": "china_telecom_operators_chinamobile",
+      "category": "中国移动 / 协议历史",
+      "role": "文档型仓库",
+      "license_observation": "GPL-3.0 文件存在",
+      "recommendation": "当前提交只有 README 和 LICENSE，没有可执行脚本"
+    },
+    {
+      "local_path": "/Users/ZevinGunn/.local/share/cmcc-activity-reference/externals/1009394958_10086_checkin",
+      "source_url": "https://github.com/1009394958/10086-checkin.git",
+      "branch": "main",
+      "commit": "d90e74d54cf42081f96553c8fb6e023b338f6573",
+      "commit_date": "2026-06-28T23:06:46+08:00",
+      "analysis_scope": "完整本地克隆",
+      "id": "1009394958_10086_checkin",
+      "category": "中国移动 / Quantumult X",
+      "role": "旧版脚本",
+      "license_observation": "未发现 LICENSE 文件",
+      "recommendation": "用于 x-token、加密请求体和 QWHD 入口的历史对照"
+    },
+    {
+      "local_path": "/Users/ZevinGunn/.local/share/cmcc-activity-reference/externals/eitan_s_23_china_mobile_autojs",
+      "source_url": "https://github.com/Eitan-S-23/china-mobile-10086-checkin-autojs.git",
+      "branch": "main",
+      "commit": "3a3e6c2d6c6ef31e9fa9b07a725edc28598251d1",
+      "commit_date": "2026-08-29T08:58:20+08:00",
+      "analysis_scope": "完整本地克隆",
+      "id": "eitan_s_23_china_mobile_autojs",
+      "category": "中国移动 / 设备端兜底",
+      "role": "AutoJs6",
+      "license_observation": "MIT",
+      "recommendation": "只在接口不可用时作为设备端 UI 自动化参考"
+    },
+    {
+      "local_path": "/Users/ZevinGunn/.local/share/cmcc-activity-reference/externals/qikai_xu_migu_sign",
+      "source_url": "https://github.com/QikaiXu/migu-sign.git",
+      "branch": "main",
+      "commit": "e3a40e530f4ef1a1344eab2628cba7f38707404b",
+      "commit_date": "2022-05-16T12:02:33+08:00",
+      "analysis_scope": "完整本地克隆",
+      "id": "qikai_xu_migu_sign",
+      "category": "咪咕",
+      "role": "GitHub Actions 单凭证",
+      "license_observation": "未发现 LICENSE 文件",
+      "recommendation": "只记录 mToken 认证材料、接口和调度缺陷"
+    },
+    {
+      "local_path": "/Users/ZevinGunn/.local/share/cmcc-activity-reference/externals/charyzhai_migu_sign",
+      "source_url": "https://github.com/charyzhai/migu-sign.git",
+      "branch": "main",
+      "commit": "c25eb730341f7f41773405dc091e9ed793c63f13",
+      "commit_date": "2021-02-24T09:45:55+08:00",
+      "analysis_scope": "完整本地克隆",
+      "id": "charyzhai_migu_sign",
+      "category": "咪咕",
+      "role": "Fork 对照",
+      "license_observation": "未发现 LICENSE 文件",
+      "recommendation": "与 qikai 版本比较脚本和接口变化"
+    },
+    {
+      "local_path": "/Users/ZevinGunn/.local/share/cmcc-activity-reference/externals/njc_myself_migu_sign",
+      "source_url": "https://github.com/njc-myself/migu-sign.git",
+      "branch": "main",
+      "commit": "581ad01b5ae1d47414424957229e47a269247201",
+      "commit_date": "2021-09-29T13:07:04+08:00",
+      "analysis_scope": "完整本地克隆",
+      "id": "njc_myself_migu_sign",
+      "category": "咪咕",
+      "role": "Fork 对照",
+      "license_observation": "未发现 LICENSE 文件",
+      "recommendation": "与 qikai 版本比较脚本和接口变化"
+    },
+    {
+      "local_path": "/Users/ZevinGunn/.local/share/cmcc-activity-reference/externals/3238614968_caiyun",
+      "source_url": "https://github.com/3238614968/caiyun.git",
+      "branch": "master",
+      "commit": "bef31160ca18a1787bb236eda5fc111644e9a59f",
+      "commit_date": "2026-11-21 本地核对的远端 HEAD",
+      "analysis_scope": "GitHub Contents API 快照，完整树 1203 项，重点文本 57 份",
+      "id": "3238614968_caiyun",
+      "category": "多账号任务平台 / 咪咕",
+      "role": "Worker 平台快照",
+      "license_observation": "MIT",
+      "recommendation": "用于队列、租约、幂等、重试、日志和独立咪咕 Provider 架构参考"
+    },
+    {
+      "local_path": "/Users/ZevinGunn/.local/share/cmcc-activity-reference/externals/weieast1314_carrier_usage_skill",
+      "source_url": "https://github.com/weieast1314/carrier-usage-skill.git",
+      "branch": "main",
+      "commit": "e1d09abf66507c29777f994c577e7351b0e32693",
+      "commit_date": "2026-08-06T17:59:26+08:00",
+      "analysis_scope": "完整本地克隆",
+      "id": "weieast1314_carrier_usage_skill",
+      "category": "运营商查询抽象",
+      "role": "Provider Skill",
+      "license_observation": "Apache-2.0",
+      "recommendation": "用于账号注册表、凭据隔离、脱敏、能力协议和只读查询边界"
+    },
+    {
+      "local_path": "/Users/ZevinGunn/.local/share/cmcc-activity-reference/externals/kd_happy_kdcheckin",
+      "source_url": "https://github.com/KD-happy/KDCheckin.git",
+      "branch": "main",
+      "commit": "015b4eb297f6eac357c9a063abdced9e1dc02913",
+      "commit_date": "2023-10-09T09:04:31+08:00",
+      "analysis_scope": "完整本地克隆",
+      "id": "kd_happy_kdcheckin",
+      "category": "通用多账号签到",
+      "role": "青龙框架",
+      "license_observation": "未发现 LICENSE 文件",
+      "recommendation": "用于多账号配置和多通道推送的历史参考"
+    },
+    {
+      "local_path": "/Users/ZevinGunn/.local/share/cmcc-activity-reference/externals/sxx1314_dailycheckin",
+      "source_url": "https://github.com/sxx1314/dailycheckin.git",
+      "branch": "main",
+      "commit": "a1e661c700b984850b3d42cf21cdb524e6611371",
+      "commit_date": "2021-10-15T06:31:21+08:00",
+      "analysis_scope": "完整本地克隆",
+      "id": "sxx1314_dailycheckin",
+      "category": "通用多平台签到",
+      "role": "旧 Python 包",
+      "license_observation": "未发现 LICENSE 文件",
+      "recommendation": "用于旧版任务选择和通知接口对照，不作为现行协议来源"
+    }
+  ],
+  "safety_scan": {
+    "real_credentials_imported": false,
+    "har_files_imported": false,
+    "production_code_modified": false,
+    "notes": [
+      "仓库中的示例 token、手机号和测试数据只按文件位置做风险标记，不复制到生产配置或本报告正文"
+    ]
+  }
+}

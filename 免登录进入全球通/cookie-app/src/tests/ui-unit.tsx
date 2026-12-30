@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
-import { renderToString } from 'react-dom/server'
+import './panel-styles'
+import MaintenanceTotals from '../components/MaintenanceTotals'
+import { summary as maintenanceSummary } from '../../shared/maintenance'
+import { renderToPipeableStream, renderToString } from 'react-dom/server'
+import { PassThrough } from 'node:stream'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import Home from '../pages/Home'
 import ShopQueryPage from '../pages/ShopQueryPage'
@@ -26,7 +30,11 @@ import V2OriginalOrderConfirmation, { sanitizeOrderDescriptionHtml } from '../v2
 import V2FlyCardOrderPage from '../v2/pages/V2FlyCardOrderPage'
 import V2FlyCardExperience from '../v2/components/V2FlyCardExperience'
 import V2OrderResponseDetails, { orderFailureResponse } from '../v2/components/V2OrderResponseDetails'
-import { ApiClientError } from '../v2/lib/api'
+import V2TrafficDoublingFields from '../v2/components/V2TrafficDoublingFields'
+import V2TrafficDoublingTerms from '../v2/components/V2TrafficDoublingTerms'
+import { TRAFFIC_DOUBLING_TIERS, trafficParametersReady } from '../v2/lib/bmccTrafficDoubling'
+import { campaignTiming, type CampaignSettings } from '../v2/lib/campaign'
+import { ApiClientError, requestApiData } from '../v2/lib/api'
 import PhoneInput, { normalizePhoneInput } from '../components/PhoneInput'
 import V2BusinessPage from '../v2/pages/V2BusinessPage'
 import V2RetailProductQueryPage from '../v2/pages/V2RetailProductQueryPage'
@@ -43,7 +51,7 @@ import {
   type GlobalTelecomOverview,
 } from '../v2/lib/globalTelecomApi'
 import V2AccountsPage from '../v2/pages/V2AccountsPage'
-import V2TaskDrawer from '../v2/components/V2TaskDrawer'
+import { V2TaskDetails } from '../v2/components/V2TaskDrawer'
 import V2Dashboard, { buildDashboardSummary } from '../v2/pages/V2Dashboard'
 import { deriveAccountHealth, getTaskStatusDisplay, toV2Account } from '../v2/lib/accountHealth'
 import { reorderAccountsForDrop } from '../lib/accountOrder'
@@ -51,6 +59,50 @@ import type { AccountSummary, V2BatchTask } from '../v2/lib/types'
 import { scopeBusinessOrderAccounts } from '../v2/lib/businessOrderApi'
 import { isBmccOrderCodeReady, sanitizeBmccOrderCodeInput } from '../v2/lib/bmccActivityOrderApi'
 import { mergeBusinessTiers, upsertCustomBusinessTier } from '../v2/lib/customBusinessTiers'
+
+{
+  const html = renderToString(<MaintenanceTotals items={[
+    { status: 'failed', message: maintenanceSummary({ cloud: 'success', member: 'failed' }) },
+    { status: 'running' },
+  ]} />)
+  assert.match(html, /全球通会员/)
+  assert.match(html, /云手机及云应用/)
+  assert.equal((html.match(/scope="row"/g) ?? []).length, 6)
+  assert.equal(renderToString(<MaintenanceTotals items={[{ status: 'success', message: '旧任务' }]} />), '')
+}
+
+const manualTrafficConfig = {
+  activityName: 'enjoyTrafficDoubling', displayName: '欢畅流量翻番活动',
+  packageId: '55412', packageCode: 'HCLLFF26', pitemShowCode: 'KT',
+  productShowCode: '111602056550', mtOtherParams: '1-88.50', trafficParameterSource: 'manual' as const,
+}
+const timingSettings: CampaignSettings = { enabled: true, accountIds: [], weekdays: [], runDate: '2026-12-18',
+  startTime: '00:00:01.500', endTime: '00:00:06.500', burstCount: 5 }
+for (const [now, expected] of [
+  ['2026-12-17T23:50:01.499+08:00', '未开始'],
+  ['2026-12-17T23:50:01.500+08:00', '即将开始'],
+  ['2026-12-18T00:00:01.500+08:00', '即将开始'],
+  ['2026-12-18T00:00:06.499+08:00', '即将开始'],
+  ['2026-12-18T00:00:06.500+08:00', '已结束'],
+] as const) assert.equal(campaignTiming(timingSettings, now).status, expected)
+assert.equal(campaignTiming({ ...timingSettings, enabled: false }, '2026-12-17T23:40:00+08:00').status, '未开始')
+const weeklyTiming = { ...timingSettings, runDate: '', weekdays: [5] }
+assert.equal(campaignTiming(weeklyTiming, '2026-12-17T23:50:01.500+08:00').start, Date.parse('2026-12-18T00:00:01.500+08:00'))
+assert.equal(campaignTiming(weeklyTiming, '2026-12-18T00:00:06.500+08:00').status, '已结束')
+assert.equal(campaignTiming(weeklyTiming, '2026-12-19T00:00:00+08:00').start, Date.parse('2026-12-25T00:00:01.500+08:00'))
+assert.deepEqual(TRAFFIC_DOUBLING_TIERS.map((tier) => [tier.flow, tier.productCode]), [
+  [10, '111602056550'], [15, '111602056551'], [20, '111602056552'], [30, '111602054461'],
+  [40, '111602054462'], [60, '111602054463'], [80, '111602054464'], [100, '111602054465'],
+])
+const trafficFields = renderToString(<V2TrafficDoublingFields config={manualTrafficConfig} onChange={() => undefined} />)
+assert.match(trafficFields, /plan_fee/)
+for (const tier of TRAFFIC_DOUBLING_TIERS) assert.ok(trafficFields.includes(tier.productCode))
+assert.equal(trafficParametersReady(manualTrafficConfig), true)
+for (const mtOtherParams of ['', '1-', '1--1', '1-88.001']) assert.equal(trafficParametersReady({ ...manualTrafficConfig, mtOtherParams }), false)
+const manualTrafficTerms = renderToString(<V2TrafficDoublingTerms config={manualTrafficConfig} details={{ plan_fee: '999', productDesc: '80|200' }} />)
+assert.match(manualTrafficTerms, /88.50 元（手动填写）/)
+assert.match(manualTrafficTerms, /10 GB（待上游确认）/)
+assert.ok(!manualTrafficTerms.includes('999 元') && !manualTrafficTerms.includes('200 元'))
 
 assert.equal(normalizePhoneInput('+86 138 0000 0000'), '13800000000')
 assert.equal(normalizePhoneInput('0086-138-0000-0000'), '13800000000')
@@ -280,6 +332,27 @@ assert.equal(selectGlobalTelecomAccountId([{ id: 'first' }, { id: 'selected' }],
 assert.equal(selectGlobalTelecomAccountId([{ id: 'first' }], ''), 'first')
 const originalFetch = globalThis.fetch
 try {
+  for (const [status, body, code, message] of [
+    [502, '<html>private gateway response</html>', 'GATEWAY_UNAVAILABLE', '网关 HTTP 502'],
+    [503, '{"error":"private gateway response"}', 'GATEWAY_UNAVAILABLE', '网关 HTTP 503'],
+    [504, '', 'GATEWAY_UNAVAILABLE', '网关 HTTP 504'],
+    [530, 'error code: 1033', 'TUNNEL_UNAVAILABLE', 'Cloudflare 1033'],
+    [403, '{"ok":false,"message":"星巴克安全校验未通过","errorCode":"UPSTREAM_SECURITY_CHECK_REQUIRED","requestId":"test-request"}', 'UPSTREAM_SECURITY_CHECK_REQUIRED', '星巴克安全校验未通过'],
+    [502, '{"ok":false,"message":"实际业务错误","errorCode":"BUSINESS_REJECTED"}', 'BUSINESS_REJECTED', '实际业务错误'],
+    [200, '<html>private gateway response</html>', undefined, '无法解析'],
+    [200, '{"code":200}', undefined, '非标准 API'],
+  ] as const) {
+    globalThis.fetch = async () => new Response(body, { status })
+    await assert.rejects(requestApiData('/api/test'), (error: unknown) => {
+      assert.ok(error instanceof ApiClientError)
+      assert.equal(error.status, status)
+      assert.equal(error.errorCode, code)
+      assert.ok(error.message.includes(message))
+      assert.ok(!error.message.includes('private gateway response'))
+      if (status === 403) assert.equal(error.requestId, 'test-request')
+      return true
+    })
+  }
   const paths: string[] = []
   globalThis.fetch = async (input) => {
     paths.push(String(input))
@@ -371,6 +444,13 @@ const baseAccount: AccountSummary = {
 }
 assert.equal(deriveAccountHealth(baseAccount, { now: Date.parse('2026-07-18T12:00:00.000Z') }).status, 'healthy')
 const loginNow = Date.parse('2026-07-18T12:00:00.000Z')
+for (const lastLoginMethod of ['cmcc_sms', 'cmcc_qr', 'manual_cookie'] as const) {
+  const dual = { ...baseAccount, lastLoginMethod, hasYunpanSession: true }
+  assert.equal(getAccountLoginState(dual, loginNow).primary10086, true)
+  assert.equal(deriveAccountHealth(dual, { now: loginNow }).status, 'healthy')
+  assert.equal(deriveAccountHealth({ ...dual, yunpanSessionInvalidAt: 'old' }, { now: loginNow }).status, 'healthy')
+  assert.equal(deriveAccountHealth({ ...dual, cookieInvalidAt: 'old' }, { now: loginNow }).status, 'maintenance')
+}
 const cloudWithOldCmcc = { ...baseAccount, hasYunpanSession: true, lastLoginMethod: 'yunpan' as const,
   cookieInvalidAt: '2026-07-17T10:00:00Z', cookieExpireAt: '2026-07-17T12:00:00Z' }
 assert.equal(getAccountLoginState(cloudWithOldCmcc, loginNow).loggedIn, true)
@@ -392,7 +472,8 @@ assert.equal(getAccountLoginState(dualLogin, loginNow).hasYunpan, true)
 assert.equal(getAccountLoginState(dualLogin, loginNow).yunpanOnly, false)
 assert.equal(getAccountLoginState(dualLogin, loginNow).primaryExpireAt, dualLogin.cookieExpireAt)
 assert.equal(getAccountLoginState({ ...dualLogin, yunpanSessionInvalidAt: '2026-07-18T11:00:00Z' }, loginNow).hasCmcc, true)
-assert.equal(deriveAccountHealth({ ...dualLogin, yunpanSessionInvalidAt: '2026-07-18T11:00:00Z' }, { now: loginNow }).label, '云盘需补登')
+assert.equal(deriveAccountHealth({ ...dualLogin, yunpanSessionInvalidAt: '2026-07-18T11:00:00Z' }, { now: loginNow }).label, '健康')
+assert.equal(deriveAccountHealth({ ...dualLogin, lastLoginMethod: 'yunpan', yunpanSessionInvalidAt: '2026-07-18T11:00:00Z' }, { now: loginNow }).label, '云盘需补登')
 assert.equal(
   deriveAccountHealth(
     { ...baseAccount, disabledAt: '2026-07-18T11:00:00.000Z', cookieInvalidAt: '2026-07-18T10:30:00.000Z' },
@@ -461,7 +542,7 @@ assert.equal(dashboardSummary.todayFinishedTasks, 1)
 assert.equal(dashboardSummary.todaySuccessfulItems, 3)
 
 const dashboardHtml = renderToString(
-  <V2Dashboard
+  <MemoryRouter><V2Dashboard
     accounts={dashboardAccounts}
     tasks={dashboardTasks}
     loading={false}
@@ -469,12 +550,14 @@ const dashboardHtml = renderToString(
     onNavigate={() => undefined}
     onOpenAccount={() => undefined}
     onOpenTask={() => undefined}
-  />,
+  /></MemoryRouter>,
 )
-assert.ok(dashboardHtml.includes('核心 CK 可用'))
+assert.ok(dashboardHtml.includes('核心 CK 已保存'))
 assert.ok(dashboardHtml.includes('全球通授权'))
 assert.ok(dashboardHtml.includes('今日成功账号项'))
-assert.ok(dashboardHtml.includes('快捷操作'))
+assert.ok(dashboardHtml.includes('App 登录与 HAR 导入'))
+assert.ok(dashboardHtml.includes('批量任务类型'))
+assert.ok(dashboardHtml.includes('账号与执行结果'))
 
 const orderedAccounts = [
   { id: 'pinned-1', publicPinnedAt: '2026-07-01T00:00:00.000Z' },
@@ -497,7 +580,7 @@ assert.equal(movedIntoPinned[1].publicPinnedAt, '2026-07-31T00:00:00.000Z')
 assert.equal(reorderAccountsForDrop(orderedAccounts, 'missing', 'normal-1', 'before'), orderedAccounts)
 
 const tokenTaskHtml = renderToString(
-  <V2TaskDrawer
+  <V2TaskDetails
     task={{ ...stoppedTask, status: 'success', completedCount: 3, successCount: 3, message: '任务完成' }}
     onClose={() => undefined}
     onCancel={() => undefined}
@@ -507,17 +590,36 @@ const tokenTaskHtml = renderToString(
 assert.ok(tokenTaskHtml.includes('复制有效 Token'))
 assert.ok(tokenTaskHtml.includes('自动筛除过期、非全球通及已领取账号'))
 
-const v2Html = renderToString(
+const overviewApp = (
   <MemoryRouter initialEntries={['/v2']}>
     <Routes>
       <Route path="/v2/*" element={<V2App />} />
     </Routes>
-  </MemoryRouter>,
+  </MemoryRouter>
 )
-assert.ok(v2Html.includes('移动运营台'))
-assert.ok(v2Html.includes('正在加载运营数据'))
-assert.ok(v2Html.includes('V1'))
-assert.ok(v2Html.includes('V2'))
+// 下载首页代码期间保留导航，路由就绪即显示数据为空的原始界面。
+const initialOverview = renderToString(overviewApp)
+assert.ok(!initialOverview.includes('panel-skeleton'))
+assert.ok(initialOverview.includes('移动能力面板'))
+const v2Html = await new Promise<string>((resolve, reject) => {
+  const output = new PassThrough()
+  let html = ''
+  output.setEncoding('utf8')
+  output.on('data', chunk => { html += chunk })
+  output.on('end', () => resolve(html))
+  output.on('error', reject)
+  const stream = renderToPipeableStream(overviewApp, {
+    onAllReady() { stream.pipe(output) },
+    onError: reject,
+  })
+})
+assert.ok(v2Html.includes('移动能力面板'))
+assert.ok(v2Html.includes('常用入口'))
+assert.match(v2Html, /desk-accounts" aria-busy="true"/, '概览首屏保留真实账号区')
+assert.doesNotMatch(v2Html, /panel-skeleton|animate-pulse|ant-skeleton/)
+assert.ok(!v2Html.includes('尚未添加业务账号'), '数据到达前不能提示账号为空')
+assert.ok(!v2Html.includes('切换经典版') && v2Html.includes('本地管理'))
+assert.ok(v2Html.includes('搜索能力'))
 
 const accountsPageHtml = renderToString(
   <MemoryRouter>
@@ -610,7 +712,8 @@ assert.ok(unifiedBusinessOrderHtml.includes('北京移动活动订购'))
 assert.ok(unifiedBusinessOrderHtml.includes('AI豆倍享合约'))
 assert.ok(unifiedBusinessOrderHtml.includes('标准福袋'))
 assert.ok(unifiedBusinessOrderHtml.includes('豪华福袋'))
-assert.ok(unifiedBusinessOrderHtml.includes('展开全部（11）'))
+assert.ok(unifiedBusinessOrderHtml.includes('展开全部（12）'))
+assert.ok(unifiedBusinessOrderHtml.includes('欢畅流量翻番'))
 assert.ok(unifiedBusinessOrderHtml.includes('/business-order/ai-bean-contract'))
 assert.ok(unifiedBusinessOrderHtml.includes('/business-order/fly-card-8'))
 assert.ok(unifiedBusinessOrderHtml.includes('选择业务后完成登录'))
@@ -960,7 +1063,7 @@ assert.ok(publicLoginSource.includes('长按') === false)
 assert.ok(publicLoginSource.includes('拖拽调整顺序'))
 assert.ok(publicLoginSource.includes('操作</div>'))
 assert.ok(publicLoginSource.includes('async function jumpToAigou'))
-assert.ok(publicLoginSource.includes('async function jumpToQqtZone'))
+assert.ok(publicLoginSource.includes('async function jumpToQqt('))
 assert.ok(publicLoginSource.includes('/qqt/sso-link${query}'))
 assert.ok(publicLoginSource.includes("label: '全球通专区'"))
 assert.ok(publicLoginSource.includes('/aigou/sso-link${query}'))
@@ -1022,8 +1125,8 @@ assert.ok(accountsRouteSource.includes("router.post('/:id/aigou/session/prepare'
 assert.ok(accountsRouteSource.includes("router.post('/:id/coc-package/:target/sso-link'"))
 assert.ok(accountsRouteSource.includes("router.post('/:id/coc-package/:target/session/prepare'"))
 assert.ok(accountsRouteSource.includes('preferCachedToken: true'))
-assert.ok(accountsRouteSource.includes('refreshAccessToken: context.rec.yunpanSession'))
-assert.ok(accountsRouteSource.includes('if ((cookie || rec.yunpanSession) &&'))
+assert.ok(accountsRouteSource.includes('refreshAccessToken: usesCloudLogin(context.rec)'))
+assert.ok(accountsRouteSource.includes('if ((cookie || usesCloudLogin(rec)) &&'))
 const globalTelecomPageSource = await import('node:fs/promises').then((fs) =>
   fs.readFile(new URL('../v2/pages/V2GlobalTelecomPage.tsx', import.meta.url), 'utf8'),
 )

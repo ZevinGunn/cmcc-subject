@@ -1,3 +1,4 @@
+import { activityErrorDialog } from '../lib/operationFailure'
 import BrandLogo from '@/components/BrandLogo'
 import PhoneInput from '@/components/PhoneInput'
 import {
@@ -28,6 +29,9 @@ import V2BmccOrderParamsDialog from '../components/V2BmccOrderParamsDialog'
 import V2OrderResponseDetails, { orderFailureResponse } from '../components/V2OrderResponseDetails'
 import V2AiBeanContractExperience from '../components/V2AiBeanContractExperience'
 import V2FlyCardExperience from '../components/V2FlyCardExperience'
+import V2TrafficDoublingTerms from '../components/V2TrafficDoublingTerms'
+import V2TrafficDoublingFields from '../components/V2TrafficDoublingFields'
+import { trafficParametersReady } from '../lib/bmccTrafficDoubling'
 import { ApiClientError } from '../lib/api'
 import { BMCC_ACTIVITY_FIELDS } from '../lib/bmccActivityOrderFields'
 import type { BusinessOrderAccount } from '../lib/businessOrderApi'
@@ -107,6 +111,13 @@ const FLY_CARD_ACTIVITY: BmccActivityConfigRecord = {
 
 const FLY_CARD_ACTIVITY_ID = FLY_CARD_ACTIVITY.id
 
+const TRAFFIC_DOUBLING_ACTIVITY: BmccActivityConfigRecord = {
+  id: 'builtin:enjoyTrafficDoubling', source: 'builtin', editable: false,
+  activityName: 'enjoyTrafficDoubling', displayName: '欢畅流量翻番活动',
+  packageId: '55412', packageCode: 'HCLLFF26', pitemShowCode: 'KT',
+  activityUrl: 'https://service.bj.10086.cn/nwt/portal/enjoyTrafficDoubling',
+}
+
 const EMPTY_ACTIVITY: BmccActivityConfig = {
   activityName: '',
   displayName: '',
@@ -121,6 +132,7 @@ const DETAIL_LABELS: Record<string, string> = {
   resultCode: '活动结果码',
   feeRange: '资费范围',
   planFee: '套餐费用',
+  plan_fee: '每月承诺实付通信费（元）',
   LL: '流量信息',
   voice: '语音信息',
   WY: '权益信息',
@@ -157,22 +169,6 @@ const DETAIL_LABELS: Record<string, string> = {
   previousMonthVoiceMinutes: '上月通话（分钟）',
   previousMonthDataMb: '上月流量（MB）',
   previousMonthDataDisplay: '上月流量显示值',
-}
-
-function errorDialog(error: unknown): MessageDialogState {
-  if (error instanceof ApiClientError) {
-    return {
-      type: 'error',
-      title: '操作失败',
-      message: error.requestId ? `${error.message}（请求 ${error.requestId}）` : error.message,
-      errorCode: error.errorCode,
-    }
-  }
-  return {
-    type: 'error',
-    title: '操作失败',
-    message: error instanceof Error ? error.message : '请求失败，请稍后重试',
-  }
 }
 
 function resultDialog(result: BmccActivityOrderResult): MessageDialogState {
@@ -245,6 +241,7 @@ export default function V2BmccActivityOrderPage({
   initialAccountId = '',
   allowManualPhone,
   experience = 'activity',
+  initialActivityName,
   standalone = false,
   backHref = '/business-order',
   backLabel = '返回业务订购',
@@ -253,6 +250,7 @@ export default function V2BmccActivityOrderPage({
   initialAccountId?: string
   allowManualPhone: boolean
   experience?: 'activity' | 'ai_bean_contract' | 'fly_card_8'
+  initialActivityName?: string
   standalone?: boolean
   backHref?: string
   backLabel?: string
@@ -260,7 +258,8 @@ export default function V2BmccActivityOrderPage({
   const aiBeanExperience = experience === 'ai_bean_contract'
   const flyCardExperience = experience === 'fly_card_8'
   const fixedProductExperience = aiBeanExperience || flyCardExperience
-  const initialConfig = aiBeanExperience ? AI_BEAN_CANCEL_ACTIVITY : flyCardExperience ? FLY_CARD_ACTIVITY : DEFAULT_ACTIVITY
+  const initialConfig = aiBeanExperience ? AI_BEAN_CANCEL_ACTIVITY : flyCardExperience ? FLY_CARD_ACTIVITY
+    : initialActivityName === 'enjoyTrafficDoubling' ? TRAFFIC_DOUBLING_ACTIVITY : DEFAULT_ACTIVITY
   const [accountId, setAccountId] = useState(initialAccountId)
   const [phone, setPhone] = useState('')
   const [presets, setPresets] = useState<BmccActivityConfigRecord[]>([initialConfig])
@@ -278,7 +277,9 @@ export default function V2BmccActivityOrderPage({
   const [confirmationText, setConfirmationText] = useState('')
   const [busy, setBusy] = useState('')
   const [message, setMessage] = useState<MessageDialogState | null>(null)
+  const [operationResponse, setOperationResponse] = useState<unknown>()
   const [paramsOpen, setParamsOpen] = useState(false)
+  const [trafficDraft, setTrafficDraft] = useState<BmccActivityConfig>()
   const [clock, setClock] = useState(Date.now())
   const [loginDeadline, setLoginDeadline] = useState(0)
   const [orderDeadline, setOrderDeadline] = useState(0)
@@ -286,7 +287,10 @@ export default function V2BmccActivityOrderPage({
   const restoreAccountRef = useRef('')
 
   const selectedConfig = presets.find((item) => item.id === selectedConfigId) || presets[0]
-  const effectiveConfig = requestConfigOverride || selectedConfig
+  const effectiveConfig = queriedConfigId === selectedConfigId && session?.config ? session.config : requestConfigOverride || selectedConfig
+  useEffect(() => { setTrafficDraft(session?.config) }, [session?.config])
+  const trafficParamsDirty = effectiveConfig?.packageCode === 'HCLLFF26' && Boolean(trafficDraft)
+    && JSON.stringify(trafficDraft) !== JSON.stringify(session?.config)
   const primitiveDetails = useMemo(
     () => Object.entries(session?.activity?.details || {}).filter(([, value]) => value === null || ['string', 'number', 'boolean'].includes(typeof value)),
     [session?.activity?.details],
@@ -313,7 +317,7 @@ export default function V2BmccActivityOrderPage({
         }
       })
       .catch((reason) => {
-        if (alive) setMessage(errorDialog(reason))
+        if (alive) setMessage(activityErrorDialog(reason))
       })
     return () => {
       alive = false
@@ -341,7 +345,7 @@ export default function V2BmccActivityOrderPage({
         }
       })
       .catch((reason) => {
-        if (alive) setMessage(errorDialog(reason))
+        if (alive) setMessage(activityErrorDialog(reason))
       })
       .finally(() => {
         if (alive) setBusy('')
@@ -372,7 +376,7 @@ export default function V2BmccActivityOrderPage({
       .catch((reason) => {
         if (!alive) return
         setAiActivityLoadFailed(true)
-        setMessage(errorDialog(reason))
+        setMessage(activityErrorDialog(reason))
       })
       .finally(() => {
         if (alive) setBusy('')
@@ -399,13 +403,15 @@ export default function V2BmccActivityOrderPage({
     onFailure?: (reason: unknown) => void,
   ) {
     setBusy(action)
+    setOperationResponse(undefined)
     try {
       const next = await task()
       setSession(next)
       onSuccess?.(next)
     } catch (reason) {
       onFailure?.(reason)
-      setMessage(errorDialog(reason))
+      if (['activity', 'order-sms', 'confirm'].includes(action)) setOperationResponse(orderFailureResponse(reason).response)
+      setMessage(activityErrorDialog(reason))
     } finally {
       setBusy('')
     }
@@ -423,7 +429,7 @@ export default function V2BmccActivityOrderPage({
       setQueriedConfigId('')
       setMessage({ type: 'success', title: '活动配置已保存', message: `${saved.displayName} 已保存到服务端，可直接选择并查询。` })
     } catch (reason) {
-      setMessage(errorDialog(reason))
+      setMessage(activityErrorDialog(reason))
     } finally {
       setBusy('')
     }
@@ -437,6 +443,8 @@ export default function V2BmccActivityOrderPage({
   async function reset() {
     const id = session?.id
     setSession(undefined)
+    setMessage(null)
+    setOperationResponse(undefined)
     setCaptcha('')
     setLoginCode('')
     setOrderCode('')
@@ -446,6 +454,7 @@ export default function V2BmccActivityOrderPage({
     setRequestConfigOverride(undefined)
     setEditorMode('')
     setParamsOpen(false)
+    setTrafficDraft(undefined)
     setLoginDeadline(0)
     setOrderDeadline(0)
     setAiActivityLoadFailed(false)
@@ -465,7 +474,7 @@ export default function V2BmccActivityOrderPage({
       setConfirmationText('')
     } catch (reason) {
       setAiActivityLoadFailed(true)
-      setMessage(errorDialog(reason))
+      setMessage(activityErrorDialog(reason))
     } finally {
       setBusy('')
     }
@@ -485,6 +494,8 @@ export default function V2BmccActivityOrderPage({
       setSession(next)
       setRequestConfigOverride(next.config)
       setOrderCode('')
+      setOrderDeadline(0)
+      setOperationResponse(undefined)
       setAcceptedProtocol(false)
       setConfirmationText('')
       if (!next.activity) setQueriedConfigId('')
@@ -495,10 +506,22 @@ export default function V2BmccActivityOrderPage({
         message: '参数已更新，旧验证码上下文已失效，请重新核对并提交订购。',
       })
     } catch (reason) {
-      setMessage(errorDialog(reason))
+      setMessage(activityErrorDialog(reason))
     } finally {
       setBusy('')
     }
+  }
+
+  function sendOrderSms(sessionId: string, notice: 'maskedPhone' | 'upstream') {
+    void run('order-sms', () => sendBmccActivityOrderSms(sessionId), (next) => {
+      const now = Date.now()
+      setClock(now)
+      setOrderDeadline(now + next.orderSmsCooldownSeconds * 1000)
+      const message = notice === 'maskedPhone'
+        ? `验证码已发送至 ${next.maskedPhone}`
+        : next.orderSms?.sendMessage || '上游未返回消息，请查看接口响应。'
+      setMessage({ type: 'success', title: '订购验证码已发送', message })
+    })
   }
 
   function showOrderResult(next: BmccActivityOrderSession) {
@@ -510,12 +533,13 @@ export default function V2BmccActivityOrderPage({
       setMessage({
         type: 'info',
         title: '需要短信确认',
-        message: '活动订购参数已校验，请发送订购验证码并完成最终确认。',
+        message: next.orderSms?.message || '上游未返回消息，请查看接口响应。',
       })
     }
   }
 
   function showOrderFailure(reason: unknown) {
+    if (reason instanceof ApiClientError && ['CUSTOM_ORDER_SMS_MISMATCH', 'CUSTOM_ORDER_SMS_CHECK_FAILED', 'INVALID_CODE'].includes(reason.errorCode || '')) return
     const failure = orderFailureResponse(reason)
     setSession((current) => current ? {
       ...current,
@@ -542,7 +566,7 @@ export default function V2BmccActivityOrderPage({
         : 'space-y-4',
     )}>
       {standalone ? <header className="flex items-center gap-2 border-b border-zinc-200 bg-white px-3 py-2 text-sm font-semibold text-zinc-900"><BrandLogo className="h-7 w-7" />中国移动业务办理</header> : null}
-      {message ? <MessageDialog value={message} onClose={() => setMessage(null)} secondaryAction={fixedProductExperience && session?.lastResult ? { label: '返回业务订购', onClick: () => { window.location.assign(backHref) } } : undefined} /> : null}
+      {message ? <MessageDialog value={message} onClose={() => setMessage(null)} secondaryAction={session?.lastResult ? { label: '返回业务订购', onClick: () => { if (fixedProductExperience) window.location.assign(backHref); else void reset() } } : undefined} /> : null}
       {session?.config ? (
         <V2BmccOrderParamsDialog
           open={paramsOpen}
@@ -680,12 +704,7 @@ export default function V2BmccActivityOrderPage({
             confirmationText: '确认订购',
           }), showOrderResult, showOrderFailure)}
           onOrderCodeChange={(value) => setOrderCode(sanitizeBmccOrderCodeInput(value, true))}
-          onSendOrderSms={() => void run('order-sms', () => sendBmccActivityOrderSms(session.id), (next) => {
-            const now = Date.now()
-            setClock(now)
-            setOrderDeadline(now + next.orderSmsCooldownSeconds * 1000)
-            setMessage({ type: 'success', title: '订购验证码已发送', message: `验证码已发送至 ${next.maskedPhone}` })
-          })}
+          onSendOrderSms={() => sendOrderSms(session.id, 'maskedPhone')}
           onConfirmOrder={() => void run('confirm', () => confirmBmccActivityOrder(session.id, orderCode), showOrderResult, showOrderFailure)}
           onOpenParams={() => setParamsOpen(true)}
           onReset={() => void reset()}
@@ -706,12 +725,7 @@ export default function V2BmccActivityOrderPage({
             confirmationText: '确认订购',
           }), showOrderResult, showOrderFailure)}
           onOrderCodeChange={(value) => setOrderCode(sanitizeBmccOrderCodeInput(value, false))}
-          onSendOrderSms={() => void run('order-sms', () => sendBmccActivityOrderSms(session.id), (next) => {
-            const now = Date.now()
-            setClock(now)
-            setOrderDeadline(now + next.orderSmsCooldownSeconds * 1000)
-            setMessage({ type: 'success', title: '订购验证码已发送', message: `验证码已发送至 ${next.maskedPhone}` })
-          })}
+          onSendOrderSms={() => sendOrderSms(session.id, 'maskedPhone')}
           onConfirmOrder={() => void run('confirm', () => confirmBmccActivityOrder(session.id, orderCode), showOrderResult, showOrderFailure)}
           onOpenParams={() => setParamsOpen(true)}
           onReset={() => void reset()}
@@ -763,7 +777,7 @@ export default function V2BmccActivityOrderPage({
 
           {effectiveConfig ? (
             <dl className="mt-4 grid gap-x-6 gap-y-3 border-t border-zinc-100 pt-4 text-xs sm:grid-cols-2 lg:grid-cols-4">
-              <div><dt className="text-zinc-500">订购模式</dt><dd className="mt-1 break-all font-mono text-zinc-900">{effectiveConfig.proType || '固定参数直订'}</dd></div>
+              <div><dt className="text-zinc-500">订购模式</dt><dd className="mt-1 break-all font-mono text-zinc-900">{effectiveConfig.packageCode === 'HCLLFF26' ? effectiveConfig.trafficParameterSource === 'manual' ? '手动参数订购' : '当前号码实时活动' : effectiveConfig.proType || '固定参数直订'}</dd></div>
               <div><dt className="text-zinc-500">活动策划 ID</dt><dd className="mt-1 break-all font-mono text-zinc-900">{effectiveConfig.packageId}</dd></div>
               <div><dt className="text-zinc-500">活动编码</dt><dd className="mt-1 break-all font-mono text-zinc-900">{effectiveConfig.packageCode}</dd></div>
               <div><dt className="text-zinc-500">资源 / 动作编码</dt><dd className="mt-1 break-all font-mono text-zinc-900">{effectiveConfig.productShowCode || '查询后自动获取'} / {effectiveConfig.pitemShowCode}</dd></div>
@@ -800,6 +814,21 @@ export default function V2BmccActivityOrderPage({
                 <span className="text-zinc-600">资格：{session.activity.eligible === undefined ? '以上游提交结果为准' : session.activity.eligible ? '预校验通过' : '预校验未通过'}</span>
                 <span className="text-zinc-600">已订购：{session.activity.alreadyOrdered === undefined ? '未知' : session.activity.alreadyOrdered ? '是' : '否'}</span>
               </div>
+              <p className="mt-3 text-sm text-zinc-700">{session.activity.message}</p>
+              {effectiveConfig?.packageCode === 'HCLLFF26' ? <>
+                <div className="mt-4 space-y-3 border-t border-zinc-200 pt-4">
+                  <h3 className="text-sm font-semibold text-zinc-950">档位与订购参数</h3>
+                  <V2TrafficDoublingFields config={trafficDraft || effectiveConfig} disabled={Boolean(busy)} onChange={(next) => {
+                    setTrafficDraft(next)
+                    setAcceptedProtocol(false)
+                    setConfirmationText('')
+                  }} />
+                  <ActionButton secondary icon={Save} busy={busy === 'params-save'} disabled={Boolean(busy) || !trafficParamsDirty || !trafficDraft || !trafficParametersReady(trafficDraft)} onClick={() => trafficDraft && void saveOrderParams(trafficDraft, '')}>应用订购参数</ActionButton>
+                  {trafficParamsDirty ? <p role="status" className="text-xs text-amber-800">参数尚未应用，请填写完整并应用后重新确认订购。</p> : null}
+                </div>
+                <V2TrafficDoublingTerms details={session.activity.details} config={effectiveConfig} />
+              </> : null}
+              {session.activity.readinessMessage ? <p role="status" className="mt-3 text-sm text-amber-800">{session.activity.readinessMessage}</p> : null}
               {primitiveDetails.length ? (
                 <dl className="mt-4 grid gap-x-6 gap-y-3 border-t border-zinc-100 pt-4 sm:grid-cols-2 lg:grid-cols-3">
                   {primitiveDetails.map(([key, value]) => (
@@ -809,7 +838,7 @@ export default function V2BmccActivityOrderPage({
               ) : null}
               <details className="mt-4 border-t border-zinc-100 pt-4">
                 <summary className="flex cursor-pointer list-none items-center gap-2 text-sm font-semibold text-zinc-800"><FileJson className="h-4 w-4" />查看完整脱敏响应</summary>
-                <pre className="mt-3 max-h-[520px] overflow-auto whitespace-pre-wrap break-all rounded-md bg-zinc-950 p-4 text-xs leading-6 text-zinc-100">{JSON.stringify(session.activity.details, null, 2)}</pre>
+                <pre className="mt-3 max-h-[520px] overflow-auto whitespace-pre-wrap break-all rounded-md bg-zinc-950 p-4 text-xs leading-6 text-zinc-100">{JSON.stringify(session.activity.response ?? session.activity.details, null, 2)}</pre>
               </details>
               {session.activity.eligible === false || session.activity.alreadyOrdered ? (
                 <div className="mt-4 flex items-start gap-2 border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /><span>实时预校验存在风险；提交按钮仍开放，最终是否受理由北京移动订购接口决定。</span></div>
@@ -817,7 +846,7 @@ export default function V2BmccActivityOrderPage({
               <label className="mt-4 flex cursor-pointer items-start gap-2 text-sm text-zinc-800"><input type="checkbox" checked={acceptedProtocol} onChange={(event) => setAcceptedProtocol(event.target.checked)} className="mt-0.5" /><span>我已核对完整活动内容、资费与生效信息，并确认提交真实订购</span></label>
               <div className="mt-4 flex flex-col gap-3 border-t border-red-100 pt-4 sm:flex-row sm:items-end">
                 <label className="min-w-0 flex-1 space-y-1.5"><span className="text-xs font-medium text-zinc-700">输入“确认订购”</span><input value={confirmationText} onChange={(event) => setConfirmationText(event.target.value)} className="h-10 w-full rounded-md border border-zinc-300 px-3 text-sm outline-none focus:border-red-600" /></label>
-                <ActionButton danger icon={ShieldAlert} busy={busy === 'submit'} disabled={!acceptedProtocol || confirmationText !== '确认订购'} onClick={() => void run('submit', () => submitBmccActivityOrder(session.id, { acceptedProtocol, confirmationText }), showOrderResult, showOrderFailure)}>提交订购</ActionButton>
+                <ActionButton danger icon={ShieldAlert} busy={busy === 'submit'} disabled={Boolean(busy) || trafficParamsDirty || !acceptedProtocol || confirmationText !== '确认订购' || (effectiveConfig?.packageCode === 'HCLLFF26' && !session.activity.canAttempt)} onClick={() => void run('submit', () => submitBmccActivityOrder(session.id, { acceptedProtocol, confirmationText }), showOrderResult, showOrderFailure)}>提交订购</ActionButton>
               </div>
             </div>
           ) : null}
@@ -838,18 +867,16 @@ export default function V2BmccActivityOrderPage({
           ) : null}
           <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
             <label className="min-w-0 flex-1 space-y-1.5"><span className="text-xs font-medium text-zinc-700">{supportsEightDigitOrderCode ? '订购验证密码（6 或 8 位）' : '订购验证码（6 位）'}</span><input value={orderCode} onChange={(event) => setOrderCode(sanitizeBmccOrderCodeInput(event.target.value, supportsEightDigitOrderCode))} inputMode="numeric" autoComplete="one-time-code" placeholder={supportsEightDigitOrderCode ? '8 位原码或 6 位截取码' : '请输入 6 位验证码'} className="h-10 w-full rounded-md border border-zinc-300 px-3 text-sm outline-none focus:border-red-600" />{supportsEightDigitOrderCode ? <span className="block text-xs text-zinc-500">8 位原码将自动取前 5 位和最后 1 位提交</span> : null}</label>
-            <button type="button" disabled={Boolean(busy) || orderCooldown > 0} onClick={() => void run('order-sms', () => sendBmccActivityOrderSms(session.id), (next) => {
-              const now = Date.now()
-              setClock(now)
-              setOrderDeadline(now + next.orderSmsCooldownSeconds * 1000)
-              setMessage({ type: 'success', title: '订购验证码已发送', message: `验证码已发送至 ${next.maskedPhone}` })
-            })} className="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-zinc-300 px-3 text-sm font-medium disabled:opacity-50">
+            <button type="button" disabled={Boolean(busy) || orderCooldown > 0} onClick={() => sendOrderSms(session.id, 'upstream')} className="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-zinc-300 px-3 text-sm font-medium disabled:opacity-50">
               {busy === 'order-sms' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}{orderCooldown ? `${orderCooldown}s` : '发送订购验证码'}
             </button>
             <ActionButton danger icon={LockKeyhole} busy={busy === 'confirm'} disabled={!isBmccOrderCodeReady(orderCode, supportsEightDigitOrderCode)} onClick={() => void run('confirm', () => confirmBmccActivityOrder(session.id, orderCode), showOrderResult, showOrderFailure)}>确认订购</ActionButton>
           </div>
+          <V2OrderResponseDetails title="短信确认接口响应" response={{ submission: session.orderSms?.response, send: session.orderSms?.sendResponse }} />
         </section>
       ) : null}
+
+      {!fixedProductExperience && session?.stage !== 'finished' && operationResponse !== undefined ? <V2OrderResponseDetails response={operationResponse} /> : null}
 
       {!fixedProductExperience && session?.stage === 'finished' && session.lastResult ? (
         <section className={cn('border-y bg-white px-4 py-5 sm:px-5', session.lastResult.success ? 'border-emerald-200' : session.lastResult.uncertain ? 'border-amber-300' : 'border-red-200')}>

@@ -1,10 +1,11 @@
+import type { TracedApiResponse as ApiResp } from '../../shared/apiResponse.js'
 import crypto from 'node:crypto'
 import { Router, type Request, type Response } from 'express'
-import { getAccountById, listAccountSummaries } from '../services/accountsStore.js'
+import { fail } from './routeError.js'
+import { findLinkedAccount, maskPhone, orderAccess, type AccountAccess } from './accountAccess.js'
+import { getAccountById } from '../services/accountsStore.js'
 import { ensureUsable10086Cookie } from '../services/cmccCookieRecovery.js'
 import { prepareAccountCocPackageSession } from '../services/accountCocPackageSession.js'
-import { isAdminRequest } from '../services/serviceLoginGuard.js'
-import { findCurrentUser, listUserAccountSummaries } from '../services/userAuthStore.js'
 import { LuckyBagError, LUCKY_BAG_PRESETS, readLuckyBagVariant } from '../services/luckyBagOrder.js'
 import {
   assertBenefitOrderSessionAccess,
@@ -33,16 +34,6 @@ import {
 
 const router = Router()
 
-type ApiResp<T> =
-  | { ok: true; data: T; requestId: string }
-  | { ok: false; message: string; errorCode: string; requestId: string }
-
-type OrderAccess = { ownerKey: string; isAdmin: boolean; userId?: string }
-
-function fail(res: Response, status: number, message: string, requestId: string, errorCode: string): void {
-  res.status(status).json({ ok: false, message, errorCode, requestId })
-}
-
 function handleError(res: Response, error: unknown, requestId: string): void {
   if (error instanceof BenefitOrderError || error instanceof LuckyBagError) {
     fail(res, error.status, error.message, requestId, error.code)
@@ -51,43 +42,16 @@ function handleError(res: Response, error: unknown, requestId: string): void {
   fail(res, 500, error instanceof Error ? error.message : '服务端异常', requestId, 'SERVER_ERROR')
 }
 
-async function resolveAccess(req: Request, res: Response, requestId: string): Promise<OrderAccess | null> {
-  if (isAdminRequest(req)) return { ownerKey: 'admin', isAdmin: true }
-  const user = await findCurrentUser(req)
-  if (!user) {
-    fail(res, 401, '请先登录账号中心', requestId, 'UNAUTHENTICATED')
-    return null
-  }
-  if (!user.permissions.businessOrder) {
-    fail(res, 403, '当前用户未开启业务订购权限', requestId, 'BUSINESS_ORDER_FORBIDDEN')
-    return null
-  }
-  return { ownerKey: `user:${user.id}`, isAdmin: false, userId: user.id }
-}
-
 async function requireSessionAccess(
   req: Request,
   res: Response,
   requestId: string,
   sessionId: string,
-): Promise<OrderAccess | null> {
-  const access = await resolveAccess(req, res, requestId)
+): Promise<AccountAccess | null> {
+  const access = await orderAccess.resolve(req, res, requestId)
   if (!access) return null
   assertBenefitOrderSessionAccess(sessionId, access.ownerKey)
   return access
-}
-
-function maskPhone(value: string): string {
-  return String(value || '').replace(/1\d{10}/g, (phone) => `${phone.slice(0, 3)}****${phone.slice(-4)}`)
-}
-
-function safeAccount(account: { id: string; label?: string; phone?: string; phoneMasked?: string; displayPhone?: string }) {
-  return {
-    id: account.id,
-    label: maskPhone(account.label || account.phoneMasked || account.phone || '未命名账号'),
-    phoneMasked: maskPhone(account.phoneMasked || account.phone || ''),
-    displayPhone: maskPhone(account.displayPhone || account.phoneMasked || account.phone || ''),
-  }
 }
 
 function identifier(value: unknown, fallback: string, field: string): string {
@@ -154,15 +118,12 @@ function readCocAppBusinessId(value: unknown): CocAppBusinessId {
 }
 
 async function resolveAccount(
-  access: OrderAccess,
+  access: AccountAccess,
   accountId: string,
 ): Promise<Awaited<ReturnType<typeof getAccountById>>> {
   if (!accountId) throw new BenefitOrderError('请选择办理账号', 'ACCOUNT_REQUIRED', 400)
-  if (!access.isAdmin) {
-    const accounts = await listUserAccountSummaries(String(access.userId))
-    if (!accounts.some((account) => account.id === accountId)) {
-      throw new BenefitOrderError('只能为当前用户关联账号办理业务', 'ACCOUNT_FORBIDDEN', 403)
-    }
+  if (!access.isAdmin && !(await findLinkedAccount(String(access.userId), accountId))) {
+    throw new BenefitOrderError('只能为当前用户关联账号办理业务', 'ACCOUNT_FORBIDDEN', 403)
   }
   const account = await getAccountById(accountId)
   if (!account || account.disabledAt) throw new BenefitOrderError('账号不存在或已停用', 'ACCOUNT_NOT_FOUND', 404)
@@ -172,7 +133,7 @@ async function resolveAccount(
 router.get('/catalog', async (req: Request, res: Response<ApiResp<unknown>>) => {
   const requestId = crypto.randomUUID()
   try {
-    if (!(await resolveAccess(req, res, requestId))) return
+    if (!(await orderAccess.resolve(req, res, requestId))) return
     res.json({
       ok: true,
       data: {
@@ -192,24 +153,12 @@ router.get('/catalog', async (req: Request, res: Response<ApiResp<unknown>>) => 
   }
 })
 
-router.get('/accounts', async (req: Request, res: Response<ApiResp<unknown>>) => {
-  const requestId = crypto.randomUUID()
-  try {
-    const access = await resolveAccess(req, res, requestId)
-    if (!access) return
-    const accounts = access.isAdmin
-      ? await listAccountSummaries({ includeDisabled: false })
-      : await listUserAccountSummaries(String(access.userId))
-    res.json({ ok: true, data: { accounts: accounts.map(safeAccount) }, requestId })
-  } catch (error) {
-    handleError(res, error, requestId)
-  }
-})
+router.get('/accounts', orderAccess.accountList(handleError))
 
 router.post('/sessions', async (req: Request, res: Response<ApiResp<unknown>>) => {
   const requestId = crypto.randomUUID()
   try {
-    const access = await resolveAccess(req, res, requestId)
+    const access = await orderAccess.resolve(req, res, requestId)
     if (!access) return
     const workflow = readWorkflow(req.body?.workflow)
     const accountId = String(req.body?.accountId || '').trim()

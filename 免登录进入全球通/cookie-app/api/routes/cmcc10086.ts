@@ -3,6 +3,7 @@ import crypto from 'node:crypto'
 import type { LoginResp, SendSmsResp } from '../services/cmccTypes.js'
 import { cmccLoginBySms, cmccSendSms } from '../services/cmcc10086.js'
 import { getServiceLoginAccess } from '../services/serviceLoginGuard.js'
+import { describeCmccLoginError } from '../services/cmccLoginError.js'
 
 const router = Router()
 
@@ -66,24 +67,12 @@ router.post('/sms/send', async (req: Request, res: Response<SendSmsResp>) => {
       requestId,
     })
   } catch (e) {
-    const msg = e instanceof Error ? e.message : 'Unknown error'
-    if (process.env.CMCC_DEBUG_HTTP === '1') {
-      console.error(`[api] /sms/send failed requestId=${requestId} error=${msg}`)
-    }
-    res.status(500).json({
+    const { httpStatus, message, errorCode } = describeCmccLoginError(e)
+    console.error('[cmcc-login]', JSON.stringify({ operation: 'sms-send', requestId, errorCode }))
+    res.status(httpStatus).json({
       ok: false,
-      message:
-        msg === 'UPSTREAM_TIMEOUT'
-          ? '上游超时，请重试'
-          : process.env.CMCC_DEBUG_HTTP === '1'
-            ? msg
-            : '上游接口异常',
-      errorCode:
-        msg === 'UPSTREAM_TIMEOUT'
-          ? 'UPSTREAM_TIMEOUT'
-          : process.env.CMCC_DEBUG_HTTP === '1'
-            ? 'UPSTREAM_EXCEPTION'
-            : 'UPSTREAM_ERROR',
+      message,
+      errorCode,
       requestId,
     })
   }
@@ -151,24 +140,12 @@ router.post('/login', async (req: Request, res: Response<LoginResp>) => {
       requestId,
     })
   } catch (e) {
-    const msg = e instanceof Error ? e.message : 'Unknown error'
-    if (process.env.CMCC_DEBUG_HTTP === '1') {
-      console.error(`[api] /login failed requestId=${requestId} error=${msg}`)
-    }
-    res.status(500).json({
+    const { httpStatus, message, errorCode } = describeCmccLoginError(e)
+    console.error('[cmcc-login]', JSON.stringify({ operation: 'sms-login', requestId, errorCode }))
+    res.status(httpStatus).json({
       ok: false,
-      message:
-        msg === 'UPSTREAM_TIMEOUT'
-          ? '上游超时，请重试'
-          : process.env.CMCC_DEBUG_HTTP === '1'
-            ? msg
-            : '上游接口异常',
-      errorCode:
-        msg === 'UPSTREAM_TIMEOUT'
-          ? 'UPSTREAM_TIMEOUT'
-          : process.env.CMCC_DEBUG_HTTP === '1'
-            ? 'UPSTREAM_EXCEPTION'
-            : 'UPSTREAM_ERROR',
+      message,
+      errorCode,
       requestId,
     })
   }

@@ -11,25 +11,16 @@ import {
 import {
   checkPremiumBroadband,
   initializePremiumBroadband,
+  initializePremiumBroadbandSms,
+  sendPremiumBroadbandSms,
   submitPremiumBroadband,
+  verifyPremiumBroadbandSms,
 } from '../services/premiumBroadbandService.js'
-import { getSession, publicSession, saveSessions } from '../services/sessionStore.js'
+import { requireSession } from './portalSession.js'
+import { publicSession, saveSessions } from '../services/sessionStore.js'
 import { fail, ok } from '../utils/response.js'
 
 const router = Router()
-
-function requireSession(req, res) {
-  const session = getSession(req.body?.sessionId || req.query?.sessionId)
-  if (!session) {
-    fail(res, 200, '登录会话不存在或已过期，请重新登录', 'SESSION_NOT_FOUND')
-    return null
-  }
-  if (!session.accessToken) {
-    fail(res, 200, '当前会话未完成门户登录，请重新登录', 'NOT_LOGGED_IN')
-    return null
-  }
-  return session
-}
 
 function sendResult(res, result, successKey, session = null) {
   if (!result.ok) return fail(res, 200, result.message, result.errorCode, { raw: result.raw })
@@ -97,6 +88,42 @@ router.post('/premium-broadband/submit', async (req, res, next) => {
     const result = await submitPremiumBroadband(session, req.body || {})
     saveSessions()
     sendResult(res, result, 'submission', session)
+  } catch (error) {
+    next(error)
+  }
+})
+
+router.post('/premium-broadband/sms/index', async (req, res, next) => {
+  try {
+    const session = requireSession(req, res)
+    if (!session) return
+    const result = await initializePremiumBroadbandSms(session)
+    saveSessions()
+    sendResult(res, result, 'sms', session)
+  } catch (error) {
+    next(error)
+  }
+})
+
+router.post('/premium-broadband/sms/send', async (req, res, next) => {
+  try {
+    const session = requireSession(req, res)
+    if (!session) return
+    const result = await sendPremiumBroadbandSms(session)
+    saveSessions()
+    sendResult(res, result, 'sms', session)
+  } catch (error) {
+    next(error)
+  }
+})
+
+router.post('/premium-broadband/sms/check', async (req, res, next) => {
+  try {
+    const session = requireSession(req, res)
+    if (!session) return
+    const result = await verifyPremiumBroadbandSms(session, req.body || {})
+    saveSessions()
+    sendResult(res, result, 'sms', session)
   } catch (error) {
     next(error)
   }

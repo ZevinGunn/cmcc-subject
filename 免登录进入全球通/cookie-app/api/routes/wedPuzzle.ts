@@ -6,9 +6,9 @@ import { listAccountSummaries, getAccountById } from '../services/accountsStore.
 import { findCurrentAdmin } from '../services/adminAuthStore.js'
 import { toolboxBridgeHandler } from '../services/wedToolboxBridge.js'
 import { parseWedReceiveToken } from '../services/wedRecharge.js'
-import { PUZZLE_ROUNDS } from '../../shared/wedPuzzlePlanner.js'
+import { PUZZLE_ROUNDS, type PuzzleJobInput } from '../../shared/wedPuzzlePlanner.js'
 import { withWedActivityLock } from '../services/wedActivityLock.js'
-import { createPuzzleJob, controlPuzzleJob, latestPuzzleJob, publicPuzzleJob, publicSnapshot, queryPuzzlePool, withPuzzleAccounts, type PuzzleJobInput } from '../services/wedPuzzleJobs.js'
+import { createPuzzleJob, controlPuzzleJob, latestPuzzleJob, publicPuzzleJob, publicSnapshot, queryPuzzlePool, withPuzzleAccounts } from '../services/wedPuzzleJobs.js'
 
 const router = Router()
 router.all(['/toolbox/accounts', '/toolbox/accounts/:id/session'], toolboxBridgeHandler({

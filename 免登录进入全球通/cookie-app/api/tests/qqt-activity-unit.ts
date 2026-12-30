@@ -58,17 +58,41 @@ try {
   assert.throws(() => mergeBlindBoxTasks([{ number: 1, flag: null }], october))
   assert.throws(() => mergeBlindBoxTasks([{ number: 1, flag: true }, { number: 1, flag: false }], october))
   assert.equal(blindBoxCampaign(new Date('2026-09-14T00:00:00Z')).tasks[0].name, '浏览逐马计划页面')
-  assert.equal(blindBoxCampaign(new Date('2026-11-01T00:00:00Z')).known, false)
-  assert.equal(globalTest.normalizeBlindBox({ status: '1', data: { ...counts, tasks: [] } }, undefined, new Date('2026-11-01')).drawAllowed, false)
+  const november = new Date('2026-11-06T04:00:00Z')
+  const novemberState = globalTest.normalizeBlindBox({ status: '1', data: { ...counts, tasks: [{ number: 1, flag: true }] } }, undefined, november)
+  assert.equal(novemberState.campaignMonth, '2026-11')
+  assert.equal(novemberState.drawAllowed, true)
+  assert.equal(novemberState.drawLimit, 2)
+  assert.deepEqual(novemberState.tasks.map((task) => [task.number, task.name, task.completed, task.available, task.opensAt]), [
+    [1, '浏览尊享云页面', true, true, '2026-11-01'],
+    [2, '浏览全球通商旅礼遇页面', false, true, '2026-11-01'],
+    [3, '浏览逐马计划页面', false, false, '2026-11-26'],
+  ])
+  assert.equal(novemberState.tasks[2].unavailableReason, '11月26日开放')
+  const beforeNovember26 = new Date('2026-11-25T15:59:59Z')
+  const november26 = new Date('2026-11-25T16:00:00Z')
+  assert.equal(mergeBlindBoxTasks([], beforeNovember26)[2].available, false)
+  assert.equal(mergeBlindBoxTasks([], november26)[2].available, true)
+  assert.equal(blindBoxCampaign(beforeNovember26).drawLimit, 2)
+  assert.equal(blindBoxCampaign(november26).drawLimit, 3)
+  assert.equal(globalTest.normalizeBlindBox({ status: '1', data: { ...counts, drawUsed: 2, tasks: [] } }, undefined, november).drawAllowed, false)
+  assert.equal(globalTest.normalizeBlindBox({ status: '1', data: { ...counts, drawUsed: 2, tasks: [] } }, undefined, november26).drawAllowed, true)
+  assert.equal(blindBoxCampaign(new Date('2026-10-31T16:00:00Z')).tasks[0].name, '浏览尊享云页面')
+  assert.equal(blindBoxCampaign(new Date('2026-11-30T15:59:59Z')).known, true)
+  const december = new Date('2026-11-30T16:00:00Z')
+  assert.equal(blindBoxCampaign(december).known, false)
+  assert.equal(globalTest.normalizeBlindBox({ status: '1', data: { ...counts, tasks: [] } }, undefined, december).drawAllowed, false)
+  assert.deepEqual(mergeBlindBoxTasks([{ number: 1, flag: false }], december).map((task) => [task.number, task.available]), [[1, false]])
   assert.deepEqual(readBlindBoxDraw({ data: { prizeCode: 9999 } }), { prizeCode: '9999', prizeName: undefined })
   assert.throws(() => readBlindBoxDraw({ status: '1', data: {} }), /结果尚未确认/)
   assert.equal(blindBoxFulfillmentUrl('3994'), 'https://www.wjx.top/vm/QzzW800.aspx#')
 
   // Activity mutations use only mock transport and fixed campaign time.
   const realNow = Date
+  let activityTime = october.getTime()
   const dateMock = mock.method(globalThis, 'Date', class extends realNow {
-    constructor(value?: string | number) { super(value ?? october.getTime()) }
-    static now() { return october.getTime() }
+    constructor(value?: string | number) { super(value ?? activityTime) }
+    static now() { return activityTime }
   } as DateConstructor)
   try {
     for (const scenario of ['success', 'not-applied', 'upstream-failure', 'partial', 'already-completed']) {
@@ -95,6 +119,40 @@ try {
       { status: '1', data: { ...counts, tasks: [] } }
     await assert.rejects(globalTelecomBlindBoxAction({ ...args, action: 'complete-task', taskNumber: 3 }), /开放/)
     assert.equal(calls.some((call) => call.path.endsWith('/luckBox/completeTask')), false)
+
+    for (const [time, expected] of [[november, [1, 2]], [november26, [1, 2, 3]]] as const) {
+      activityTime = time.getTime()
+      for (const applied of [true, false]) {
+        calls.length = 0
+        const done = new Set<number>()
+        respond = (path, body) => {
+          if (path.endsWith('/member/func/queryVipLevel.do')) return { status: '1', data: { userLevel: 4 } }
+          if (path.endsWith('/luckBox/status')) return { status: '1', data: { ...counts, tasks: [...done].map((number) => ({ number, flag: true })) } }
+          if (path.endsWith('/luckBox/completeTask') && applied) done.add(JSON.parse(body).number)
+          return { status: '1', data: {} }
+        }
+        const result = (await globalTelecomBlindBoxAction({ ...args, action: 'complete-all' })).payload as { data: { completed: number[]; failures: string[] } }
+        assert.deepEqual(calls.filter((call) => call.path.endsWith('/luckBox/completeTask')).map((call) => JSON.parse(call.body)),
+          expected.map((number) => ({ number, type: 1, channelCode: args.sspid })))
+        assert.deepEqual(result.data.completed, applied ? [...expected] : [])
+        assert.equal(result.data.failures.length, applied ? 0 : expected.length, 'submission success alone must not mark November tasks complete')
+        if (applied) {
+          calls.length = 0
+          await globalTelecomBlindBoxAction({ ...args, action: 'complete-all' })
+          assert.equal(calls.some((call) => call.path.endsWith('/luckBox/completeTask')), false, 'completed November tasks must not be submitted again')
+        }
+      }
+    }
+    activityTime = november.getTime()
+    calls.length = 0
+    respond = (path) => path.endsWith('/member/func/queryVipLevel.do') ? { status: '1', data: { userLevel: 4 } } :
+      { status: '1', data: { ...counts, tasks: [] } }
+    await assert.rejects(globalTelecomBlindBoxAction({ ...args, action: 'complete-task', taskNumber: 3 }), /11月26日开放/)
+    assert.equal(calls.some((call) => call.path.endsWith('/luckBox/completeTask')), false)
+    activityTime = december.getTime()
+    await assert.rejects(globalTelecomBlindBoxAction({ ...args, action: 'complete-all' }), /任务清单需更新/)
+    assert.equal(calls.some((call) => call.path.endsWith('/luckBox/completeTask')), false)
+    activityTime = october.getTime()
 
     for (const prizeCode of [9999, 4001, 3994, undefined]) {
       calls.length = 0

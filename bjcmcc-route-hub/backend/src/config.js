@@ -29,7 +29,7 @@ export const config = {
   isProduction: process.env.NODE_ENV === 'production',
   adminPassword: process.env.ROUTE_HUB_ADMIN_PASSWORD || process.env.MANAGER_PASSWORD || '',
   dataDir: process.env.ROUTE_HUB_DATA_DIR || path.join(backendDir, 'data'),
-  frontendDist: path.resolve(projectDir, 'frontend/dist'),
+  frontendDist: process.env.ROUTE_HUB_FRONTEND_DIST || path.resolve(projectDir, 'frontend/dist'),
   portalOrigin: 'https://service.bj.10086.cn',
   portalHomeUrl: 'https://service.bj.10086.cn/nwt/portal/index.html',
   fallbackBundleUrl: 'https://service.bj.10086.cn/nwt/portal/assets/js/index-7a608eaf.js',

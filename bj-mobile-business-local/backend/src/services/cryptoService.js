@@ -119,6 +119,7 @@ export function encryptReplayVersion(version, key) {
 
 export function decodePortalKeyPayload(data) {
   if (!data) return null
+  if (typeof data === 'object') return data
   try {
     const key = new NodeRSA(PORTAL_BOOTSTRAP_PUBLIC_KEY)
     key.setOptions({ encryptionScheme: 'pkcs1' })
@@ -140,10 +141,25 @@ export function decodePortalKeyPayload(data) {
 export function encryptPortalKeyWithServerKey(portalKey, serverPublicKey) {
   const keyText = String(serverPublicKey || '').includes('BEGIN PUBLIC KEY')
     ? String(serverPublicKey)
-    : publicKeyPemFromBase64(String(serverPublicKey || '').replace(/\\s+/g, ''))
+    : publicKeyPemFromBase64(String(serverPublicKey || '').replace(/\s+/g, ''))
   const key = new NodeRSA(keyText)
   key.setOptions({ encryptionScheme: 'pkcs1' })
   return key.encrypt(String(portalKey), 'base64')
+}
+
+// The portal signs each field separately with its bootstrap private key.
+// keyCipher is the server-issued AES key, not an RSA key chosen by the client.
+export function createPortalKeyMaterial(response, { decode = decodePortalKeyPayload } = {}) {
+  const payload = response?.data || response?.result || response
+  const envelope = typeof payload === 'object' ? payload : decode(payload)
+  const serverKey = decode(envelope?.publicKey)
+  const portalKey = decode(envelope?.keyCipher)
+  if (typeof serverKey !== 'string' || typeof portalKey !== 'string' || Buffer.byteLength(portalKey) !== 16) {
+    throw new Error('门户密钥响应缺少有效的 publicKey/keyCipher')
+  }
+  const dataToken = encryptPortalKeyWithServerKey(portalKey, serverKey.replace(/^"|"$/g, ''))
+  if (!dataToken) throw new Error('门户 X-DATA-TOKEN 生成失败')
+  return { portalKey, dataToken, replayVersion: 0 }
 }
 
 function decodeBytes(value, encoding, label) {

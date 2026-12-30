@@ -1,8 +1,8 @@
+import { copyText as copyToClipboard } from '@/lib/clipboard'
 import BrandLogo from '@/components/BrandLogo'
 import StarbucksCouponFilters, { DEFAULT_STARBUCKS_FILTERS, type StarbucksFilterValues } from '@/components/StarbucksCouponFilters'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import PhoneInput from '@/components/PhoneInput'
 import {
   ArrowLeft,
   Copy,
@@ -20,6 +20,8 @@ import MessageDialog, {
   type MessageDialogState,
 } from '@/components/MessageDialog'
 import { ApiClientError, requestApiData } from '@/v2/lib/api'
+import StarbucksSmsLogin from '@/components/StarbucksSmsLogin'
+import StarbucksQrLogin from '@/components/StarbucksQrLogin'
 import { cn } from '@/lib/utils'
 import {
   collectStarbucksCoupons,
@@ -156,10 +158,8 @@ export default function StarbucksPage() {
   const lock = useRef(false),
     mounted = useRef(true)
   const [message, setMessage] = useState<MessageDialogState | null>(null)
+  const [loginMethod, setLoginMethod] = useState<'sms' | 'qr'>('sms')
   const [loginOpen, setLoginOpen] = useState(false)
-  const [phone, setPhone] = useState(''),
-    [pin, setPin] = useState('')
-  const [cooldowns, setCooldowns] = useState<Record<string, number>>({})
   const [now, setNow] = useState(Date.now())
   const [status, setStatus] = useState<StarbucksCouponStatus | 'all'>('active')
   const [category, setCategory] = useState(''),
@@ -188,11 +188,6 @@ export default function StarbucksPage() {
   )
   const [loadFailed, setLoadFailed] = useState(false)
   const account = state?.accounts.find((a) => a.id === selectedAccountId)
-  const cooldown = Math.max(
-    0,
-    Math.ceil(((cooldowns[phone] || 0) - now) / 1000),
-  )
-  const phoneValid = /^1\d{10}$/.test(phone)
   const backHref =
     new URLSearchParams(location.search).get('from') === 'users'
       ? '/users'
@@ -431,21 +426,7 @@ export default function StarbucksPage() {
     if (!codes || !copyText) return
     const text = copyText
     try {
-      if (navigator.clipboard && window.isSecureContext)
-        await navigator.clipboard.writeText(text)
-      else {
-        const area = document.createElement('textarea')
-        area.value = text
-        area.style.position = 'fixed'
-        area.style.opacity = '0'
-        document.body.append(area)
-        area.select()
-        try {
-          if (!document.execCommand('copy')) throw new Error()
-        } finally {
-          area.remove()
-        }
-      }
+      await copyToClipboard(text, 'confirmed')
       setCodes(null)
       setMessage({
         type: 'success',
@@ -565,7 +546,7 @@ export default function StarbucksPage() {
                         disabled={busy || !state.configured}
                         aria-label="添加星巴克账号"
                         title="添加账号"
-                        onClick={() => { setPhone(''); setPin(''); setLoginOpen(true) }}>
+                        onClick={() => setLoginOpen(true)}>
                         <Plus className="h-4 w-4" />
                         <span className="hidden sm:inline">添加账号</span>
                       </button>
@@ -589,8 +570,6 @@ export default function StarbucksPage() {
                             className={control}
                             disabled={busy}
                             onClick={() => {
-                              setPhone('')
-                              setPin('')
                               setLoginOpen(true)
                             }}
                           >
@@ -808,102 +787,17 @@ export default function StarbucksPage() {
       {loginOpen ? (
         <Modal
           title="登录星巴克"
-          onClose={() => {
-            setLoginOpen(false)
-            setPin('')
-          }}
+          onClose={() => setLoginOpen(false)}
         >
-          <form
-            className="space-y-4"
-            onSubmit={(event) => {
-              event.preventDefault()
-              void run(async () => {
-                const next = await request<
-                  StarbucksState & { accountId: string; warning?: string }
-                >('/auth/login', { phone, pin })
-                if (!mounted.current) return
-                apply(next)
-                setSelectedAccountId('all')
-                setLoginOpen(false)
-                setPin('')
-                if (next.warning)
-                  setMessage({
-                    type: 'info',
-                    title: '登录结果',
-                    message: next.warning,
-                  })
-              })
-            }}
-          >
-            <label className="block text-sm font-medium">
-              手机号
-              <PhoneInput
-                autoFocus
-                value={phone}
-                onValueChange={(value) => {
-                  setPhone(value)
-                  setPin('')
-                }}
-                placeholder="请输入星巴克账号手机号"
-                className={`${input} mt-2 w-full`}
-                disabled={busy}
-              />
-            </label>
-            <label className="block text-sm font-medium">
-              短信验证码
-              <div className="mt-2 flex gap-2">
-                <input
-                  aria-label="短信验证码"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  value={pin}
-                  maxLength={4}
-                  onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
-                  placeholder="4 位验证码"
-                  className={`${input} w-full flex-1`}
-                  disabled={busy}
-                />
-                <button
-                  type="button"
-                  className={`${control} min-w-[112px] shrink-0`}
-                  disabled={busy || !phoneValid || cooldown > 0}
-                  onClick={() =>
-                    void run(async () => {
-                      const result = await request<{ cooldownSeconds: number }>(
-                        '/auth/sms',
-                        { phone },
-                      )
-                      const until = Date.now() + result.cooldownSeconds * 1000
-                      setCooldowns((current) => ({
-                        ...current,
-                        [phone]: until,
-                      }))
-                      setNow(Date.now())
-                      setMessage({
-                        type: 'success',
-                        title: '验证码已发送',
-                        message: '请填写短信中的 4 位验证码。',
-                      })
-                    })
-                  }
-                >
-                  {cooldown > 0 ? `${cooldown}s 后重发` : '发送验证码'}
-                </button>
-              </div>
-            </label>
-            <button
-              type="submit"
-              className={`${primary} w-full`}
-              disabled={busy || !phoneValid || !/^\d{4}$/.test(pin)}
-            >
-              {busy ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <LogIn className="h-4 w-4" />
-              )}
-              登录并查询卡券
-            </button>
-          </form>
+          <div className="mb-4 flex gap-2" aria-label="登录方式">
+            {(['sms', 'qr'] as const).map(method => <button type="button" key={method} className={loginMethod === method ? primary : control}
+              aria-pressed={loginMethod === method} onClick={() => setLoginMethod(method)}>{method === 'sms' ? '短信验证码' : 'App 扫码'}</button>)}
+          </div>
+          {renderLoginForm(loginMethod, { onLogin: (next) => {
+            apply(next); setSelectedAccountId('all'); setLoginOpen(false)
+            if (next.warning) setMessage({ type: 'info', title: '登录结果', message: `账号已保存。${next.warning}` })
+          }, onSiteLoginRequired: () => { setUnauthorized(true); setState(null); setCodes(null); setSelection([]); setLoginOpen(false) } })}
+
         </Modal>
       ) : null}
       {codes ? (
@@ -992,4 +886,8 @@ export default function StarbucksPage() {
       ) : null}
     </div>
   )
+}
+
+function renderLoginForm(method: 'sms' | 'qr', props: Parameters<typeof StarbucksSmsLogin>[0]) {
+  return method === 'sms' ? <StarbucksSmsLogin {...props} /> : <StarbucksQrLogin {...props} />
 }

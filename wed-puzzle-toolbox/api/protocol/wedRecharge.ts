@@ -351,36 +351,6 @@ async function postJson(args: {
   return decodeMaybeBase64Json(res.bodyText)
 }
 
-async function postJsonOrBase64Json(args: {
-  url: string
-  cookie: string
-  referer: string
-  body: Record<string, unknown>
-  accept?: string
-  extraHeaders?: Record<string, string>
-}): Promise<unknown> {
-  const body = JSON.stringify(args.body)
-  const res = await httpsRequestText({
-    url: args.url,
-    method: 'POST',
-    headers: headers({
-      cookie: args.cookie,
-      referer: args.referer,
-      accept: args.accept,
-      extra: {
-        'Content-Length': Buffer.byteLength(body).toString(),
-        ...(args.extraHeaders ?? {}),
-      },
-    }),
-    body,
-    timeoutMs: 15000,
-  })
-  if (res.statusCode < 200 || res.statusCode >= 300) {
-    throw new Error(`周三拼图接口 HTTP ${res.statusCode}`)
-  }
-  return decodeMaybeBase64Json(res.bodyText)
-}
-
 function normalizeTask(item: unknown): WedRechargeTask | null {
   if (!item || typeof item !== 'object' || Array.isArray(item)) return null
   const taskId = getString(item, 'taskId')?.trim() || ''
@@ -480,7 +450,7 @@ export async function wedRechargeTaskList(args: {
   cookie: string
 }): Promise<WedRechargeTask[]> {
   const session = await prepareWedRechargeSession({ cookie: args.cookie })
-  const payload = await postJsonOrBase64Json({
+  const payload = await postJson({
     url: `${WED_BASE}/hlwyxhdhub/api/wedrecharge/taskList`,
     cookie: session.cookie,
     referer: WED_BIND_REFERER,

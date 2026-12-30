@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
+import { readSample } from '../fixtures/read-sample.js';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import {
   buildSmsPayload,
   buildOrderProof,
@@ -11,12 +9,10 @@ import {
   reverseBase64
 } from '../src/crypto.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const root = path.resolve(__dirname, '../../..');
-const harPath = path.join(root, '订购权益业务.har');
+const sampleName = '订购权益业务.har';
 
 function getDirectOrderBody() {
-  const har = JSON.parse(fs.readFileSync(harPath, 'utf8'));
+  const har = readSample(sampleName);
   const entry = har.log.entries.find((item) =>
     item.request.url.includes('/coc3-market-order/api/external/order/directOrder')
   );
@@ -43,7 +39,7 @@ test('order proof reproduces m2/s2 from HAR sample', () => {
 });
 
 test('sms payload phone encryption matches HAR sample', () => {
-  const har = JSON.parse(fs.readFileSync(harPath, 'utf8'));
+  const har = readSample(sampleName);
   const smsEntry = har.log.entries.find((item) =>
     item.request.url.includes('/coc3-market/api/sms/qwSendSmsCode')
   );

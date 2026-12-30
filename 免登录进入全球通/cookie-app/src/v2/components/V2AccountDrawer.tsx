@@ -1,3 +1,7 @@
+import { Drawer } from 'antd'
+import { Link } from 'react-router-dom'
+import { historyRequest, loadTaskHistory } from '../lib/taskHistory'
+import { globalSignStatus, useBeijingDay } from '../lib/accountActivity'
 import { useEffect, useState } from 'react'
 import YunpanJumpActions from '@/components/YunpanJumpActions'
 import CallbackAppointmentDialog from '@/components/CallbackAppointmentDialog'
@@ -35,12 +39,14 @@ function Capability({
   label,
   available,
   updatedAt,
+  verification = false,
   status,
 }: {
   icon: typeof Cookie
   label: string
   available: boolean
   updatedAt?: string
+  verification?: boolean
   status?: { label: string; tone: 'success' | 'warning' | 'danger' | 'neutral' }
 }) {
   return (
@@ -51,7 +57,9 @@ function Capability({
       <div className="min-w-0 flex-1">
         <div className="text-sm font-medium text-zinc-900">{label}</div>
         <div className="mt-0.5 text-xs text-zinc-500">
-          {updatedAt ? `${formatRelativeTime(updatedAt)}更新` : '尚未记录更新时间'}
+          {verification
+            ? updatedAt ? '上次验证成功 ' + formatRelativeTime(updatedAt) : '暂无成功验证记录'
+            : updatedAt ? formatRelativeTime(updatedAt) + '更新' : '尚未记录更新时间'}
         </div>
       </div>
       <V2StatusBadge label={status?.label ?? (available ? '已保存' : '未保存')} tone={status?.tone ?? (available ? 'neutral' : 'warning')} />
@@ -67,53 +75,55 @@ export default function V2AccountDrawer({
   onStartTask,
   onOpenBusiness,
 }: Props) {
+  useBeijingDay()
   const [callbackOpen, setCallbackOpen] = useState(false)
-  useEffect(() => { setCallbackOpen(false) }, [account?.id])
+  const [history, setHistory] = useState<{id: string; tasks?: V2BatchTask[]}>()
+  const id = account?.id
   useEffect(() => {
-    if (!account) return undefined
-    const previous = document.body.style.overflow
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    document.body.style.overflow = 'hidden'
-    document.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.body.style.overflow = previous
-      document.removeEventListener('keydown', onKeyDown)
-    }
-  }, [account, onClose])
+    setCallbackOpen(false)
+    setHistory(undefined)
+    if (!id) return
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      controller.abort()
+      setHistory({ id })
+    }, 8000)
+    queueMicrotask(async () => {
+      if (controller.signal.aborted) return
+      try {
+        // 普通任务列表不含明细，只有服务端明确应用了账号筛选才能展示关联批次。
+        const result = await loadTaskHistory(historyRequest({ status: 'all', accountId: id }), controller.signal)
+        if (!controller.signal.aborted) setHistory({ id, tasks: result.history ? result.tasks.slice(0, 5) : undefined })
+      } catch {
+        if (!controller.signal.aborted) setHistory({ id })
+      } finally {
+        window.clearTimeout(timer)
+      }
+    })
+    return () => { controller.abort(); window.clearTimeout(timer) }
+  }, [id])
 
   if (!account) return null
   const raw = account.raw
   const yunpanStatus = getYunpanCredentialStatus(raw ?? account)
   const login = getAccountLoginState(raw ?? account)
-  const accountTasks = tasks
-    .filter((task) => task.items.some((item) => item.accountId === account.id))
-    .slice(0, 5)
+  const record = history?.id === account.id ? history : undefined
+  const accountTasks = record?.tasks ?? tasks.filter(task => task.items.some(item => item.accountId === account.id)).slice(0, 5)
 
   return (
-    <div className="fixed bottom-0 left-0 right-0 top-0 z-50">
+    <>
       <CallbackAppointmentDialog account={callbackOpen ? account : null} onClose={() => setCallbackOpen(false)} />
-      <button
-        type="button"
-        aria-label="关闭账号详情"
-        onClick={onClose}
-        className="absolute bottom-0 left-0 right-0 top-0 bg-black/35"
-      />
-      <aside
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="v2-account-drawer-title"
-        className="absolute bottom-0 right-0 top-0 flex w-full flex-col border-l border-zinc-200 bg-white shadow-2xl sm:max-w-[480px]">
+      <Drawer open onClose={onClose} placement="right" size={480} zIndex={80} closable={false} aria-label="账号详情"
+        styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' } }}>
         <header className="flex shrink-0 items-start gap-3 border-b border-zinc-200 px-4 py-4 sm:px-5">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <h2 id="v2-account-drawer-title" className="text-lg font-semibold text-zinc-950">
-                {account.displayPhone || account.phoneMasked || account.phone}
+                {account.phoneMasked || '未记录号码'}
               </h2>
               <V2StatusBadge label={account.health.label} tone={account.health.tone} />
             </div>
-            <p className="mt-1 truncate text-sm text-zinc-500">{account.label}</p>
+            <p className="mt-1 truncate text-sm text-zinc-500">{account.label.replace(/(1\d{2})\d{4}(\d{4})/g, '$1****$2')}</p>
           </div>
           <button
             type="button"
@@ -128,8 +138,8 @@ export default function V2AccountDrawer({
           <section className="border-b border-zinc-200 py-4">
             <div className="grid grid-cols-2 gap-x-4 gap-y-4 text-sm">
               <div>
-                <span className="block text-xs text-zinc-500">{account.hasYunpanSession ? '云盘 CK' : '10086 登录有效期'}</span>
-                <strong className="mt-1 block font-medium text-zinc-900">{account.hasYunpanSession ? yunpanStatus.label : formatCountdown(account.cookieExpireAt)}</strong>
+                <span className="block text-xs text-zinc-500">{account.hasYunpanSession && !login.primary10086 ? '云盘 CK' : '10086 登录有效期'}</span>
+                <strong className="mt-1 block font-medium text-zinc-900">{account.hasYunpanSession && !login.primary10086 ? yunpanStatus.label : formatCountdown(account.cookieExpireAt)}</strong>
               </div>
               <div>
                 <span className="block text-xs text-zinc-500">最近登录</span>
@@ -156,9 +166,12 @@ export default function V2AccountDrawer({
               <ShieldCheck className="h-4 w-4 text-zinc-500" />
               <h3 className="text-sm font-semibold text-zinc-950">各渠道 CK 管理</h3>
             </div>
-            <Capability icon={Cloud} label="云盘 CK（主凭据）" available={account.hasYunpanSession} updatedAt={raw?.yunpanSessionCheckedAt || raw?.yunpanSessionUpdatedAt} status={yunpanStatus} />
-            <Capability icon={Cookie} label="10086 CK" available={account.hasCookie} updatedAt={raw?.cookieUpdatedAt} status={account.hasCookie ? { label: login.hasCmcc ? '已保存' : '失效', tone: login.hasCmcc ? 'neutral' : 'danger' } : undefined} />
-            <Capability icon={KeyRound} label="全球通授权 Token" available={Boolean(raw?.qqtAccessToken)} updatedAt={raw?.qqtAccessTokenCheckedAt} />
+            <Capability icon={Cloud} label={login.primary10086 ? '云盘 CK' : '云盘 CK（主凭据）'} available={account.hasYunpanSession} verification updatedAt={raw?.yunpanSessionCheckedAt} status={yunpanStatus} />
+            <Capability icon={Cookie} label={login.primary10086 ? '10086 CK（主凭据）' : '10086 CK'} available={account.hasCookie} verification updatedAt={raw?.cookieCheckedAt} status={account.hasCookie ? { label: login.hasCmcc ? '已保存' : '失效', tone: login.hasCmcc ? 'neutral' : 'danger' } : undefined} />
+            <Capability icon={KeyRound} label="全球通授权" available={Boolean(raw?.qqtAccessToken)} verification updatedAt={raw?.qqtAccessTokenCheckedAt} />
+            <div className="flex flex-wrap justify-between gap-2 py-2 text-xs text-zinc-600">
+              <span>{globalSignStatus(raw).label}</span><span>最近同步 {formatBeijingDateTime(raw?.qqtSignUpdatedAt)}</span>
+            </div>
             {account.hasYunpanSession || raw?.qqtAccessToken ? <div className="mt-3"><YunpanJumpActions key={account.id} accountId={account.id} includeGlobal canRefreshGlobal={Boolean(account.hasYunpanSession || account.hasCookie)} disabled={account.health.status === 'disabled'} /></div> : null}
             <Capability icon={Smartphone} label="移动 App 凭据" available={account.hasCmccAppCookie} updatedAt={raw?.cmccAppCookieUpdatedAt} />
             <Capability icon={Cookie} label="周三活动 CK" available={account.hasWedRechargeCookie} updatedAt={raw?.wedRechargeCookieUpdatedAt} />
@@ -167,7 +180,8 @@ export default function V2AccountDrawer({
           <section className="border-b border-zinc-200 py-4">
             <div className="mb-3 flex items-center gap-2">
               <Activity className="h-4 w-4 text-zinc-500" />
-              <h3 className="text-sm font-semibold text-zinc-950">最近任务</h3>
+              <h3 className="text-sm font-semibold text-zinc-950">近期参与批次</h3>
+              <Link className="ml-auto text-xs text-blue-700" to={'/v2/tasks?accountId=' + encodeURIComponent(account.id)} onClick={onClose}>查看全部记录</Link>
             </div>
             {accountTasks.length > 0 ? (
               <div className="divide-y divide-zinc-100">
@@ -186,7 +200,9 @@ export default function V2AccountDrawer({
                 })}
               </div>
             ) : (
-              <p className="py-3 text-sm text-zinc-500">近期任务中没有该账号记录</p>
+              <p className="py-3 text-sm text-zinc-500" role="status">
+                {!record ? '正在查询该账号参与的批次…' : record.tasks ? '该账号暂无参与记录' : '暂时无法核对参与记录，请查看全部记录'}
+              </p>
             )}
           </section>
 
@@ -227,7 +243,7 @@ export default function V2AccountDrawer({
             业务查询
           </button>
         </footer>
-      </aside>
-    </div>
+      </Drawer>
+    </>
   )
 }

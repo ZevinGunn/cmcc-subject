@@ -1,0 +1,30 @@
+name: 根仓架构与离线契约
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  architecture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: architecture/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: architecture
+      - run: npm test && npm run check
+        working-directory: architecture
+      - run: npm run check
+        working-directory: service-clients
+      - run: node --test project-manager/test/manifest.test.js
+      - run: python3 -B -m unittest discover -s tests
+        working-directory: wangka-order-local

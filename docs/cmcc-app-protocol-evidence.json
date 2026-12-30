@@ -1,0 +1,323 @@
+{
+  "date": "2026-11-24",
+  "timezone": "Asia/Shanghai",
+  "scope": "offline static and historical evidence only",
+  "apk": {
+    "sha256": "b544c8c4df1fa6ed7171f40a241dd81e201c5f3f149478adac308e61e2d41e74",
+    "size_bytes": 247748772,
+    "package_name": "com.greenpoint.android.mc10086.activity",
+    "version_name": "10.2.1",
+    "version_code": 102100,
+    "visible_top_level_classes": 2773,
+    "manifest_components_full_xml": 682,
+    "rea_projected_components": 512,
+    "rea_component_projection_coverage": "partial",
+    "signature_verified": false,
+    "executed": false,
+    "archive_member_count": 11783,
+    "dex": [
+      {
+        "name": "classes.dex",
+        "size": 5544436,
+        "compressed_size": 2117102,
+        "crc32": "0594237f"
+      },
+      {
+        "name": "classes2.dex",
+        "size": 3147476,
+        "compressed_size": 1251980,
+        "crc32": "364cab49"
+      }
+    ]
+  },
+  "local_evidence_bundle": {
+    "path": "/Users/ZevinGunn/.local/share/cmcc-activity-reference/analysis/apk-10.2.1/rea-evidence.json",
+    "sha256": "b55cb413c933aa33545808b11c2514b9812a65eba64c17c3bd5165d9e1a68bde",
+    "records": 16
+  },
+  "evidence": [
+    {
+      "evidence_id": "ev_250ec74e1accc24ee3c04d38c30d764d165c5d3147656e7b5d95638eac127c60",
+      "operation": "search_android_classes",
+      "parameters": {
+        "path": "/Users/ZevinGunn/.local/share/cmcc-activity-reference/analysis/apk-10.2.1/cmcc-beta-10.2.1.apk",
+        "query": "Login"
+      },
+      "confidence": "observed",
+      "authority": "shipped-artifact"
+    },
+    {
+      "evidence_id": "ev_4a8b8584ef38d013349b7285a94bbeed952fef966fb9159262a0cb26fe5222eb",
+      "operation": "inspect_android_class",
+      "parameters": {
+        "class_name": "s.h.e.l.l.S",
+        "path": "/Users/ZevinGunn/.local/share/cmcc-activity-reference/analysis/apk-10.2.1/cmcc-beta-10.2.1.apk"
+      },
+      "confidence": "observed",
+      "authority": "shipped-artifact"
+    },
+    {
+      "evidence_id": "ev_4dcabb8d89e53328227bc57cb30461fe22e173c8fdd4e3ad338763f51c9de386",
+      "operation": "inspect_android_method",
+      "parameters": {
+        "class_name": "s.h.e.l.l.S",
+        "method_name": "onCreate",
+        "path": "/Users/ZevinGunn/.local/share/cmcc-activity-reference/analysis/apk-10.2.1/cmcc-beta-10.2.1.apk"
+      },
+      "confidence": "derived",
+      "authority": "shipped-artifact"
+    },
+    {
+      "evidence_id": "ev_600cb2133a5663cf0de2c75959837cfb42dc1d057ea3c754e722aa5fec93504d",
+      "operation": "search_android_classes",
+      "parameters": {
+        "path": "/Users/ZevinGunn/.local/share/cmcc-activity-reference/analysis/apk-10.2.1/cmcc-beta-10.2.1.apk",
+        "query": "Login"
+      },
+      "confidence": "observed",
+      "authority": "shipped-artifact"
+    },
+    {
+      "evidence_id": "ev_6c2a2412614194ab307b158cbea9758b8a8dff0d84ddb3238be203d09363f188",
+      "operation": "search_android_classes",
+      "parameters": {
+        "path": "/Users/ZevinGunn/.local/share/cmcc-activity-reference/analysis/apk-10.2.1/cmcc-beta-10.2.1.apk",
+        "query": ""
+      },
+      "confidence": "observed",
+      "authority": "shipped-artifact"
+    },
+    {
+      "evidence_id": "ev_96f683bde91cf4726e2bf1fbd9d68bd2aad13a2834a2d9643137b42825c39a42",
+      "operation": "inspect_android_method",
+      "parameters": {
+        "class_name": "s.h.e.l.l.S",
+        "method_name": "attachBaseContext",
+        "path": "/Users/ZevinGunn/.local/share/cmcc-activity-reference/analysis/apk-10.2.1/cmcc-beta-10.2.1.apk"
+      },
+      "confidence": "derived",
+      "authority": "shipped-artifact"
+    },
+    {
+      "evidence_id": "ev_9e56ab13afb2e2578789fbe6e03e7ca4e78b2c400c5fc677459dce6ad14b9f4d",
+      "operation": "inspect_android_method",
+      "parameters": {
+        "class_name": "s.h.e.l.l.S",
+        "method_name": "l",
+        "path": "/Users/ZevinGunn/.local/share/cmcc-activity-reference/analysis/apk-10.2.1/cmcc-beta-10.2.1.apk"
+      },
+      "confidence": "derived",
+      "authority": "shipped-artifact"
+    },
+    {
+      "evidence_id": "ev_c6b91b13f48ed2034f29d5adcd2dc4397b4c180b27dded5db036a4072bb49d55",
+      "operation": "inspect_android_package",
+      "parameters": {
+        "path": "/Users/ZevinGunn/.local/share/cmcc-activity-reference/analysis/apk-10.2.1/cmcc-beta-10.2.1.apk"
+      },
+      "confidence": "observed",
+      "authority": "shipped-artifact"
+    },
+    {
+      "evidence_id": "ev_e244dbb511a711307619ea341e92edd04fa73e73c8e04890cfac1b7d2366063b",
+      "operation": "inspect_android_method",
+      "parameters": {
+        "class_name": "s.h.e.l.l.S",
+        "method_name": "c",
+        "overload_index": 0,
+        "path": "/Users/ZevinGunn/.local/share/cmcc-activity-reference/analysis/apk-10.2.1/cmcc-beta-10.2.1.apk"
+      },
+      "confidence": "derived",
+      "authority": "shipped-artifact"
+    },
+    {
+      "evidence_id": "ev_e9814d122b88044000c3b0246fbf86f28f2fbae6e6254b77fc27de32fdee1c37",
+      "operation": "search_android_classes",
+      "parameters": {
+        "path": "/Users/ZevinGunn/.local/share/cmcc-activity-reference/analysis/apk-10.2.1/cmcc-beta-10.2.1.apk",
+        "query": ""
+      },
+      "confidence": "observed",
+      "authority": "shipped-artifact"
+    }
+  ],
+  "auth_resource_strings": [
+    {
+      "resource_id": "0x7f130c27",
+      "type": "string",
+      "name": "login_module_change_sms_login",
+      "global_pool_index": 12950,
+      "text": "尊敬的用户，您好！该手机号码的登录方式设置已失效，需使用短信验证码重新登录。"
+    },
+    {
+      "resource_id": "0x7f130c8a",
+      "type": "string",
+      "name": "login_timeout_tip",
+      "global_pool_index": 14511,
+      "text": "登录超时，请重新登录"
+    },
+    {
+      "resource_id": "0x7f131280",
+      "type": "string",
+      "name": "sorry_placelogin",
+      "global_pool_index": 12945,
+      "text": "尊敬的用户您好，该号码已在其他设备登录，请重新登录"
+    },
+    {
+      "resource_id": "0x7f1313d5",
+      "type": "string",
+      "name": "string_servicefunctionpage_request_sign_out",
+      "global_pool_index": 12945,
+      "text": "尊敬的用户您好，该号码已在其他设备登录，请重新登录"
+    }
+  ],
+  "bounded_keyword_scan": {
+    "member_count": 6590,
+    "keywords": [
+      "startInit",
+      "autoLogin",
+      "refreshSession",
+      "refreshToken",
+      "validityTerm",
+      "newuamauthlogin",
+      "sendSmsFlag",
+      "loadDEso",
+      "com.ijm.dataencryption.DETool",
+      "User-Agent",
+      "getDeviceId"
+    ],
+    "hits": {
+      "classes.dex": [
+        "loadDEso",
+        "com.ijm.dataencryption.DETool",
+        "getDeviceId"
+      ],
+      "classes2.dex": [
+        "User-Agent"
+      ],
+      "lib/arm64-v8a/libAIKIT.so": [
+        "User-Agent",
+        "getDeviceId"
+      ],
+      "lib/arm64-v8a/libBifrost.so": [
+        "User-Agent"
+      ],
+      "lib/arm64-v8a/libECMedia.so": [
+        "User-Agent"
+      ],
+      "lib/arm64-v8a/libagora-rtc-sdk.so": [
+        "getDeviceId"
+      ],
+      "lib/arm64-v8a/libantplayer-netcache.so": [
+        "User-Agent"
+      ],
+      "lib/arm64-v8a/libcmos.so": [
+        "autoLogin"
+      ],
+      "lib/arm64-v8a/libentryexpro.so": [
+        "refreshSession"
+      ],
+      "lib/arm64-v8a/libijkffmpeg.so": [
+        "User-Agent"
+      ],
+      "lib/arm64-v8a/libijkffmpeg4x.so": [
+        "User-Agent"
+      ],
+      "lib/arm64-v8a/libmfpusher4x.so": [
+        "User-Agent"
+      ],
+      "lib/arm64-v8a/libmgffmpeg.so": [
+        "User-Agent"
+      ],
+      "lib/arm64-v8a/libmgproxy.so": [
+        "User-Agent"
+      ],
+      "lib/arm64-v8a/libmgunion.so": [
+        "getDeviceId"
+      ],
+      "lib/arm64-v8a/libmv3_common.so": [
+        "User-Agent"
+      ],
+      "lib/arm64-v8a/libmv3_playerbase.so": [
+        "User-Agent"
+      ],
+      "lib/arm64-v8a/libmv3_sourceparser.so": [
+        "User-Agent"
+      ],
+      "lib/arm64-v8a/librtmp-jni.so": [
+        "User-Agent"
+      ],
+      "lib/arm64-v8a/libserphone.so": [
+        "User-Agent"
+      ],
+      "lib/arm64-v8a/libweibosdkcore.so": [
+        "getDeviceId"
+      ],
+      "lib/armeabi-v7a/libAIKIT.so": [
+        "User-Agent",
+        "getDeviceId"
+      ],
+      "lib/armeabi-v7a/libBifrost.so": [
+        "User-Agent"
+      ],
+      "lib/armeabi-v7a/libECMedia.so": [
+        "User-Agent"
+      ],
+      "lib/armeabi-v7a/libagora-rtc-sdk.so": [
+        "getDeviceId"
+      ],
+      "lib/armeabi-v7a/libantplayer-netcache.so": [
+        "User-Agent"
+      ],
+      "lib/armeabi-v7a/libcmos.so": [
+        "autoLogin"
+      ],
+      "lib/armeabi-v7a/libentryexpro.so": [
+        "refreshSession"
+      ],
+      "lib/armeabi-v7a/libijkffmpeg.so": [
+        "User-Agent"
+      ],
+      "lib/armeabi-v7a/libijkffmpeg4x.so": [
+        "User-Agent"
+      ],
+      "lib/armeabi-v7a/libmfpusher4x.so": [
+        "User-Agent"
+      ],
+      "lib/armeabi-v7a/libmgffmpeg.so": [
+        "User-Agent"
+      ],
+      "lib/armeabi-v7a/libmgproxy.so": [
+        "User-Agent"
+      ],
+      "lib/armeabi-v7a/libmgunion.so": [
+        "getDeviceId"
+      ],
+      "lib/armeabi-v7a/libmv3_common.so": [
+        "User-Agent"
+      ],
+      "lib/armeabi-v7a/libmv3_playerbase.so": [
+        "User-Agent"
+      ],
+      "lib/armeabi-v7a/libmv3_sourceparser.so": [
+        "User-Agent"
+      ],
+      "lib/armeabi-v7a/librtmp-jni.so": [
+        "User-Agent"
+      ],
+      "lib/armeabi-v7a/libserphone.so": [
+        "User-Agent"
+      ],
+      "lib/armeabi-v7a/libweibosdkcore.so": [
+        "getDeviceId"
+      ]
+    }
+  },
+  "limitations": [
+    "Manifest declarations and strings do not establish runtime behavior.",
+    "Protected business classes and server-side revocation rules remain unresolved.",
+    "APK signature verification and dynamic execution were not performed.",
+    "No login, SMS, upstream credential refresh or activity task was triggered in this research.",
+    "The default REA component projection is partial; full manifest counts were derived from retained decoded XML."
+  ]
+}

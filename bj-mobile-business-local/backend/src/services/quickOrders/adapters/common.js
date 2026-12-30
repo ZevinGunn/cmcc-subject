@@ -4,6 +4,21 @@ export function text(value, maxLength = 3000) {
   return String(value ?? '').trim().slice(0, maxLength)
 }
 
+export function htmlToText(value) {
+  return text(value, 30000)
+    .replace(/<br\s*\/?\s*>/gi, '\n')
+    .replace(/<\/p>|<\/div>|<\/li>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n\s+/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
 export function record(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
 }

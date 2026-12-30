@@ -42,7 +42,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
-    private static final String ORIGIN = "https://home.1008086.xyz";
+    private Uri invitationOrigin;
     private static final class Service {
         final String id, name, url, group, description;
         Service(JSONObject value) throws Exception {
@@ -82,6 +82,7 @@ public final class MainActivity extends Activity {
             byte[] buffer = new byte[4096]; int length;
             while ((length = input.read(buffer)) != -1) bytes.write(buffer, 0, length);
             JSONObject config = new JSONObject(bytes.toString("UTF-8")); JSONArray entries = config.getJSONArray("services");
+            invitationOrigin = Uri.parse(config.getString("origin"));
             for (int i = 0; i < entries.length(); i++) {
                 Service service = new Service(entries.getJSONObject(i)); services.add(service);
                 allowedHosts.add(Uri.parse(service.url).getHost().toLowerCase(java.util.Locale.ROOT));
@@ -326,11 +327,11 @@ public final class MainActivity extends Activity {
             String value = input.getText().toString().trim(); String code = value;
             if (value.startsWith("http")) {
                 Uri uri = Uri.parse(value); String route = uri.getPath();
-                if (!internal(value) || !"home.1008086.xyz".equalsIgnoreCase(uri.getHost()) || !("/public".equals(route) || "/app/cmcc-public".equals(route) || "/app/cmcc-public/".equals(route) || "/app/cmcc-public/public".equals(route))) { input.setError("请使用本站的 HTTPS 专属链接"); return; }
+                if (!internal(value) || !invitationOrigin.getHost().equalsIgnoreCase(uri.getHost()) || !("/public".equals(route) || "/app/cmcc-public".equals(route) || "/app/cmcc-public/".equals(route) || "/app/cmcc-public/public".equals(route))) { input.setError("请使用本站的 HTTPS 专属链接"); return; }
                 code = uri.getQueryParameter("link");
             }
             if (code == null || !code.matches("[a-zA-Z0-9_-]{6,128}")) { input.setError("请输入有效的专属链接或邀请码"); return; }
-            navigate(0, ORIGIN + "/public?link=" + Uri.encode(code)); dialog.dismiss();
+            navigate(0, invitationOrigin + "/public?link=" + Uri.encode(code)); dialog.dismiss();
         })); dialog.show();
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {

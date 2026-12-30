@@ -51,7 +51,7 @@ find . -name '*.pyc' -delete
 | --- | --- | --- | --- |
 | `ct189-local/backend/data/browser/` | Playwright/浏览器会话 | 高 | 删除会丢失电信登录态；只在明确要重置账号会话时删除。 |
 | `云盘/yunpan-login-local/data/session.json` | 云盘 token/认证链接缓存 | 高 | 若存在，视为敏感数据；删除前确认不再需要登录态。 |
-| `project-manager/projects.json` | 管理后台项目清单 | 高 | 不建议删除。 |
+| `project-manager/projects.json` | 旧清单的十个域名均由 services.json 覆盖 | 已完成 | 2026-12-27 核对 V1、V2 与发布脚本后删除，历史版本可从 Git 读取。 |
 | `project-manager/logs/operations.jsonl` | 管理后台操作日志 | 中到高 | 需要审计则保留。 |
 | `qqtlocal-rights/data/*.json` | 任务、密钥、账号数据 | 高 | 不建议删除。 |
 | `免登录进入全球通/cookie-app/data/`、`backups/` | 旧数据/备份 | 高 | 清理前先确认数据库迁移和备份状态。 |

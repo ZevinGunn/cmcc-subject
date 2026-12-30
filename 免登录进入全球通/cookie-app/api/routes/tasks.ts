@@ -14,48 +14,13 @@ import {
   type BatchTaskScopeType,
   type BatchTaskType,
 } from '../services/batchTasks.js'
+import { InvalidTaskFilter, taskExportPage, taskHistory, taskOverview } from '../services/taskHistory.js'
 import { getPublicLink } from '../services/publicLinksStore.js'
-import { hasValidAdminSessionToken } from '../services/adminAuthStore.js'
+import { isAdminRequest } from '../services/serviceLoginGuard.js'
 import { findCurrentUser } from '../services/userAuthStore.js'
 import { listCmccAutoCheckinCapabilities, parseCmccAutoCheckinParams } from '../services/cmccAutoCheckin.js'
 
 const router = Router()
-
-function parseCookieHeader(header?: string): Record<string, string> {
-  if (!header) return {}
-  const out: Record<string, string> = {}
-  const parts = header.split(';')
-  for (const part of parts) {
-    const idx = part.indexOf('=')
-    if (idx <= 0) continue
-    const key = part.slice(0, idx).trim()
-    const value = part.slice(idx + 1).trim()
-    if (!key) continue
-    out[key] = value
-  }
-  return out
-}
-
-function isLocalRequest(req: Request): boolean {
-  const ip = req.ip || ''
-  if (ip === '127.0.0.1' || ip === '::1') return true
-  if (ip.startsWith('::ffff:127.0.0.1')) return true
-  const host = String(req.hostname || '').toLowerCase()
-  if (host === 'localhost') return true
-  return false
-}
-
-function isAdminRequest(req: Request): boolean {
-  if (hasValidAdminSessionToken(req)) return true
-  const adminKey = process.env.ADMIN_KEY?.trim()
-  if (!adminKey) return isLocalRequest(req)
-  const header = req.header('x-admin-key')
-  if (header && header.trim() === adminKey) return true
-  const cookies = parseCookieHeader(req.header('cookie'))
-  const cookieValue = cookies.admin_key
-  if (cookieValue && cookieValue.trim() === adminKey) return true
-  return false
-}
 
 async function ensureScopeAccess(
   req: Request,
@@ -212,7 +177,13 @@ async function startTask(
                   : undefined,
               drawAfterRun: req.body?.draw !== false && req.body?.drawAfterRun !== false,
               autoTaskList: true,
-              useAppToken: false,
+              useAppToken: req.body?.useAppToken === true,
+              appTokenLogin:
+                req.body?.appTokenLogin &&
+                typeof req.body.appTokenLogin === 'object' &&
+                !Array.isArray(req.body.appTokenLogin)
+                  ? req.body.appTokenLogin
+                  : undefined,
             }
           : undefined,
     })
@@ -580,6 +551,22 @@ router.get('/list', async (req: Request, res: Response) => {
         errorCode: 'FORBIDDEN',
         requestId,
       })
+      return
+    }
+    if (req.query.view === 'overview' || req.query.view === 'history') {
+      res.set('Cache-Control', 'private, no-store')
+      try {
+        const data = req.query.view === 'overview'
+          ? await taskOverview()
+          : req.query.export === '1' ? await taskExportPage(req.query) : await taskHistory(req.query)
+        res.json({ ok: true, data, requestId })
+      } catch (error) {
+        const invalid = error instanceof InvalidTaskFilter
+        res.status(invalid ? 400 : 500).json({
+          ok: false, requestId, errorCode: invalid ? 'INVALID_FILTER' : 'SERVER_ERROR',
+          message: invalid ? error.message : '任务记录读取失败，请稍后重试',
+        })
+      }
       return
     }
     const limit = Number(req.query?.limit)

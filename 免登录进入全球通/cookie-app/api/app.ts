@@ -1,3 +1,4 @@
+import { isLocalRequest, parseCookieHeader } from './services/serviceLoginGuard.js'
 /**
  * This is a API server
  */
@@ -30,9 +31,16 @@ import aigouOrderRoutes from './routes/aigouOrders.js'
 import callbackAppointmentRoutes from './routes/callbackAppointments.js'
 import wedPuzzleRoutes from './routes/wedPuzzle.js'
 import starbucksRoutes from './routes/starbucks.js'
+import { homeIPv4Router } from './routes/homeIPv4.js'
+import { modulePrefix, moduleRouter } from './routes/cmccModule.js'
+import workspaceRoutes from './routes/workspace.js'
+import workspaceActivitiesRoutes from './routes/workspaceActivities.js'
+import { startWorkspaceScheduler } from './services/workspace/scheduler.js'
+import { createCaptchaRouter } from './services/workspace/captcha.js'
 import { startTaskScheduler } from './services/batchTasks.js'
 import { startRetailProductQueryScheduler } from './services/retailProductQuery.js'
 import { loadRuntimeConfig, validateRuntimeConfig } from './services/runtimeConfig.js'
+import { installDirectNetwork } from './services/directNetwork.js'
 import { installProcessErrorGuards } from './services/processErrorGuards.js'
 import { startDatabaseMaintenanceScheduler } from './services/databaseMaintenance.js'
 import { hasValidAdminSessionToken } from './services/adminAuthStore.js'
@@ -42,32 +50,23 @@ import { currentRelease, serverStartedAt } from './services/releaseInfo.js'
 installProcessErrorGuards()
 loadRuntimeConfig()
 validateRuntimeConfig()
+installDirectNetwork()
 
 const app: express.Application = express()
 startTaskScheduler()
 startRetailProductQueryScheduler()
 startDatabaseMaintenanceScheduler()
+startWorkspaceScheduler()
 
+app.use(modulePrefix, moduleRouter())
+// 单域名的 DNS 报文不进入业务请求解析、账号与日志中间件。
+app.use('/api/network/home-ipv4', homeIPv4Router())
 app.use(cors())
-app.use(compression({ threshold: 1024 }))
+app.use(compression({ threshold: 1024, filter: (req, res) => req.path.startsWith('/api/workspace/') ? false : compression.filter(req, res) }))
+app.use('/api/workspace-captcha', express.raw({ type: () => true, limit: '32kb' }), createCaptchaRouter())
 app.use(express.json({ limit: '25mb' }))
 app.use(express.urlencoded({ extended: true, limit: '25mb' }))
 app.use(accessLogMiddleware)
-
-function parseCookieHeader(header?: string): Record<string, string> {
-  if (!header) return {}
-  const out: Record<string, string> = {}
-  const parts = header.split(';')
-  for (const part of parts) {
-    const idx = part.indexOf('=')
-    if (idx <= 0) continue
-    const key = part.slice(0, idx).trim()
-    const value = part.slice(idx + 1).trim()
-    if (!key) continue
-    out[key] = value
-  }
-  return out
-}
 
 function getAdminKeyFromRequest(req: Request): string | undefined {
   const header = req.header('x-admin-key')
@@ -82,15 +81,6 @@ function isPortalAdminRequest(req: Request): boolean {
   const secret = req.header('x-portal-admin-secret')?.trim()
   const expected = process.env.ADMIN_KEY?.trim()
   return Boolean(secret && expected && secret === expected && req.header('x-portal-admin')?.trim())
-}
-
-function isLocalRequest(req: Request): boolean {
-  const ip = req.ip || ''
-  if (ip === '127.0.0.1' || ip === '::1') return true
-  if (ip.startsWith('::ffff:127.0.0.1')) return true
-  const host = String(req.hostname || '').toLowerCase()
-  if (host === 'localhost') return true
-  return false
 }
 
 /**
@@ -118,6 +108,8 @@ app.use('/api/aigou-orders', aigouOrderRoutes)
 app.use('/api/callback-appointments', callbackAppointmentRoutes)
 app.use('/api/wed-puzzle', wedPuzzleRoutes)
 app.use('/api/starbucks', starbucksRoutes)
+app.use('/api/workspace/v1', workspaceRoutes)
+app.use('/api/workspace/activities-app', workspaceActivitiesRoutes)
 app.use('/api/debug/crypto', debugCryptoRoutes)
 app.get('/debug/crypto', debugCryptoPageHandler)
 

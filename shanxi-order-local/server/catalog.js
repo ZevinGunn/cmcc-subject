@@ -4,7 +4,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import {AppError,product} from './domain.js';
 import {capturedBusinessPresets} from './business-presets.js';
 export const SMS_FIELDS=['channelId','busiType','busiName','prodDesc','effDate','sendType','actType','busiId','prcId','actId','meansId','businessCode'];
-export const defaultConfig=()=>({id:'qqt5ga',revision:1,name:product.name,price:product.price,term:product.term,description:product.description,requirements:[...product.requirements],scope:'act',couponsBusiName:'全球通5GA加速权益',queryMode:'qqt5ga',queryPath:'qqt5ga/qryUserQualification',queryParams:{},orderPath:'qqt5ga/submitPrcOrder',orderParams:{},sms:{channelId:'llwap0',busiType:'QQT5GA_SMS',busiName:'全球通5GA加速权益',prodDesc:'5GA加速权益',effDate:'立即生效',sendType:'2',actType:'',busiId:'',prcId:'BCAT5075',actId:'',meansId:'',businessCode:''}});
+export const defaultConfig=()=>({id:'qqt5ga',revision:1,name:product.name,price:product.price,term:product.term,description:product.description,requirements:[...product.requirements],scope:'act',couponsBusiName:'全球通5GA加速权益',queryMode:'qqt5ga',queryPath:'qqt5ga/qryUserQualification',queryParams:{},orderPath:'qqt5ga/submitPrcOrder',orderProtocol:'encrypted',orderParams:{},sms:{channelId:'llwap0',busiType:'QQT5GA_SMS',busiName:'全球通5GA加速权益',prodDesc:'5GA加速权益',effDate:'立即生效',sendType:'2',actType:'',busiId:'',prcId:'BCAT5075',actId:'',meansId:'',businessCode:''}});
 const RESERVED=/cookie|token|secret|password|uuid|authorization|signature|^sign$|encrypt|session|smsCode|verifyCode|phone|mobile|__proto__|constructor|prototype|couponsBusiName|isSensitive/i;
 function text(value,label,max=200,required=false){if(typeof value!=='string'||value.length>max||/[\x00-\x1f]/.test(value)||(required&&!value.trim()))throw new AppError('INVALID_CONFIG',`${label}格式不正确${required?'或未填写':''}`);return value.trim();}
 export function endpoint(value,required=true){value=text(value,'接口相对路径',160,required);if(!value&&!required)return '';if(!/^[A-Za-z][A-Za-z0-9_-]*(?:\/[A-Za-z0-9_-]+)+$/.test(value)||/^(?:wapLogin|rsakey|moss)\//i.test(value))throw new AppError('INVALID_CONFIG','接口请填写 rest/v1 下的业务相对路径，例如 qqt5ga/submitPrcOrder');return value;}
@@ -20,9 +20,9 @@ export function validateConfig(input){
  if(c.id&&!/^[A-Za-z0-9_-]{1,80}$/.test(c.id)||!Number.isSafeInteger(c.revision)||c.revision<1)throw new AppError('INVALID_CONFIG','配置 ID 或版本格式错误');
  if(!Array.isArray(input.requirements)||input.requirements.length>20)throw new AppError('INVALID_CONFIG','使用条件最多 20 项');c.requirements=input.requirements.map(v=>text(v,'使用条件',300));
  if(!['act','market'].includes(input.scope)||!['qqt5ga','generic','none'].includes(input.queryMode))throw new AppError('INVALID_CONFIG','请选择正确的接口入口和查询模式');
- c.scope=input.scope;c.queryMode=input.queryMode;c.couponsBusiName=text(input.couponsBusiName,'页面业务名称 couponsBusiName',100,true);c.orderPath=endpoint(input.orderPath||'',!draft);c.queryPath=endpoint(input.queryPath||'',!draft&&input.queryMode!=='none');c.orderParams=parameters(input.orderParams,'订购额外参数');c.queryParams=parameters(input.queryParams,'查询参数');
+ c.scope=input.scope;c.queryMode=input.queryMode;c.couponsBusiName=text(input.couponsBusiName,'页面业务名称 couponsBusiName',100,true);c.orderPath=endpoint(input.orderPath||'',!draft);c.orderProtocol=input.orderProtocol??'encrypted';if(!['encrypted','plain'].includes(c.orderProtocol))throw new AppError('INVALID_CONFIG','订购协议必须是 encrypted 或 plain');c.queryPath=endpoint(input.queryPath||'',!draft&&input.queryMode!=='none');c.orderParams=parameters(input.orderParams,'订购额外参数');c.queryParams=parameters(input.queryParams,'查询参数');
  if(Object.hasOwn(c.orderParams,'busiType'))throw new AppError('INVALID_CONFIG','订购 busiType 由短信业务类型统一提供');
- c.sms={};for(const key of SMS_FIELDS)c.sms[key]=text(input.sms?.[key]??'',key,200,!draft&&['busiType','busiName','channelId','sendType'].includes(key));
+ c.sms={};for(const key of SMS_FIELDS)c.sms[key]=text(input.sms?.[key]??'',key,200,!draft&&['busiType','busiName','channelId'].includes(key));
  if((!draft||c.sms.busiType)&&!/^[A-Za-z0-9_-]{1,80}$/.test(c.sms.busiType))throw new AppError('INVALID_CONFIG','busiType 仅支持字母、数字、下划线和短横线');
  if(c.queryMode==='qqt5ga'&&(c.sms.prcId!=='BCAT5075'||c.sms.busiType!=='QQT5GA_SMS'||c.queryPath!=='qqt5ga/qryUserQualification'||c.orderPath!=='qqt5ga/submitPrcOrder'))throw new AppError('INVALID_CONFIG','5G-A 资格解释仅适用于原 BCAT5075 配置；其他业务请选择通用查询或不查询');
  return c;
@@ -43,9 +43,10 @@ export class Catalog {
   this.items=data?.items?.map(validateConfig)||[defaultConfig()];if(!this.items.length||this.items.length>100||new Set(this.items.map(c=>c.id)).size!==this.items.length)throw new AppError('INVALID_CONFIG','业务配置文件格式异常');
   if(data?.importedPresets!==undefined&&(!Array.isArray(data.importedPresets)||data.importedPresets.some(id=>typeof id!=='string')))throw new AppError('INVALID_CONFIG','业务预置版本记录格式异常');
   this.importedPresets=new Set(data?.importedPresets||[]);
+  const presetIds=new Set(capturedBusinessPresets().map(p=>p.id));
   for(const preset of capturedBusinessPresets()){
    if(this.importedPresets.has(preset.id))continue;
-   const existing=this.items.some(c=>c.id===preset.id||c.couponsBusiName===preset.couponsBusiName&&((preset.queryPath&&c.queryPath===preset.queryPath)||(preset.orderPath&&c.orderPath===preset.orderPath)));
+   const existing=this.items.some(c=>c.id===preset.id||(!presetIds.has(c.id)&&c.couponsBusiName===preset.couponsBusiName&&((preset.queryPath&&c.queryPath===preset.queryPath)||(preset.orderPath&&c.orderPath===preset.orderPath))));
    if(existing)this.importedPresets.add(preset.id);
    else if(this.items.length<100){this.items.push(validateConfig(preset));this.importedPresets.add(preset.id);}
   }

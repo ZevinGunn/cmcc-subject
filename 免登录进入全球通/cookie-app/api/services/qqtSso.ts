@@ -1,12 +1,15 @@
+import { QQT_BASE, isQqtTokenAuthenticated } from './qqtLoginStatus.js'
 import { httpsRequestText, type HttpResponse } from './cmccHttp.js'
 import { cmccActivateFareBalance } from './cmcc10086.js'
 import { buildCookieHeader } from './cookieUtils.js'
 import { ensureYunpanGlobalToken, buildCloudBusinessLink, buildAccountYunpanBusinessLink } from './yunpanSso.js'
 import type { AccountRecord } from './accountsStore.js'
 
+export { isQqtTokenAuthenticated }
+
 export const CMCC_HOME = 'https://wx.10086.cn/website/spa/main/newHome'
-const QQT_BASE = 'https://qqt.cmicrwx.cn/2016tyjf/xhmqqthy/'
 const WX_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+const MAX_WX_SSO_REDIRECTS = 6
 type Target = '017018' | '001216'
 type Transport = typeof httpsRequestText
 
@@ -15,11 +18,26 @@ export class QqtTicketEmpty extends Error {
   constructor() { super('全球通暂未返回业务票据，请稍后重试；原登录凭据已保留'); this.name = 'QqtTicketEmpty' }
 }
 
-export async function issueQqtBusinessTicket(accessToken: string, target: Target, request: Transport = httpsRequestText) {
+function buildQqtCookieHeader(accessToken: string, sessionCookie?: string): string {
+  const jar = new Map<string, string>()
+  for (const part of String(sessionCookie || '').split(';')) {
+    const index = part.indexOf('=')
+    if (index <= 0) continue
+    const name = part.slice(0, index).trim()
+    const value = part.slice(index + 1).trim()
+    if (!/^[\w.-]+$/.test(name) || !value || /[\r\n;]/.test(value)) continue
+    jar.set(name, value)
+  }
+  jar.set('access_token', accessToken)
+  return [...jar].map(([name, value]) => `${name}=${value}`).join('; ')
+}
+
+export async function issueQqtBusinessTicket(accessToken: string, target: Target,
+  request: Transport = httpsRequestText, sessionCookie?: string) {
   if (!accessToken || /[\r\n;]/.test(accessToken)) throw new Error('全球通 Token 无效，请重新登录')
   if (target !== '017018' && target !== '001216') throw new Error('不支持的 SSO 目标')
   const response = await request({ url: QQT_BASE + 'getCmpSSOTokenNew.action', method: 'POST',
-    headers: { Cookie: `access_token=${accessToken}`, Origin: 'https://qqt.cmicrwx.cn',
+    headers: { Cookie: buildQqtCookieHeader(accessToken, sessionCookie), Origin: 'https://qqt.cmicrwx.cn',
       Referer: QQT_BASE + 'res/wap/xdrNormal.html', 'X-Requested-With': 'XMLHttpRequest',
       'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
     body: new URLSearchParams({ targetid: target }).toString(), timeoutMs: 15000 })
@@ -33,7 +51,7 @@ export async function issueQqtBusinessTicket(accessToken: string, target: Target
     // initialization. Its default audience is WX; never use it for cloud apps.
     if (target !== '017018') throw new QqtTicketEmpty()
     const fallback = await request({ url: QQT_BASE + 'getCmpSSOParam.action', method: 'POST',
-      headers: { Cookie: `access_token=${accessToken}`, Origin: 'https://qqt.cmicrwx.cn',
+      headers: { Cookie: buildQqtCookieHeader(accessToken, sessionCookie), Origin: 'https://qqt.cmicrwx.cn',
         Referer: QQT_BASE + 'res/wap/xdrNormal.html?sspId=66050', 'X-Requested-With': 'XMLHttpRequest',
         'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
       body: new URLSearchParams({ channelCode: '66050', levelPass: 'false' }).toString(), timeoutMs: 15000 })
@@ -50,18 +68,6 @@ export async function issueQqtBusinessTicket(accessToken: string, target: Target
   return payload.data
 }
 
-export async function isQqtTokenAuthenticated(accessToken: string, request: Transport = httpsRequestText): Promise<boolean> {
-  const response = await request({ url: QQT_BASE + 'checkLoginStatus.action', method: 'GET',
-    headers: { Cookie: `access_token=${accessToken}`, 'X-Requested-With': 'XMLHttpRequest',
-      Referer: QQT_BASE + 'res/wap/xdrNormal.html' }, timeoutMs: 12000 })
-  if (response.statusCode !== 200) throw new Error('全球通登录状态暂不可查询')
-  let payload: { status?: unknown; msg?: string }
-  try { payload = JSON.parse(response.bodyText) } catch { throw new Error('全球通登录状态响应异常') }
-  if (payload.status === '1') return true
-  if (payload.status === '0' && /未登录|登录失效|请先登录/.test(payload.msg || '')) return false
-  throw new Error('全球通登录状态未确认')
-}
-
 // Only an explicit business rejection permits one Yunpan renewal. Transport errors
 // must not start a browser or loop through authentication on every network failure.
 export async function issueAccountQqtTicket(rec: AccountRecord, target: Target,
@@ -71,9 +77,11 @@ export async function issueAccountQqtTicket(rec: AccountRecord, target: Target,
   }) {
   if (rec.disabledAt) throw new Error('账号已禁用，请先启用账号')
   let current = rec
-  if (!current.qqtAccessToken && current.yunpanSession) current = await dependencies.renew(current)
+  if ((!current.qqtAccessToken || !current.qqtSessionCookie) && current.yunpanSession) {
+    current = await dependencies.renew(current, true)
+  }
   if (!current.qqtAccessToken) throw new Error('请先完成云盘或全球通登录')
-  try { return await dependencies.issue(current.qqtAccessToken, target) }
+  try { return await dependencies.issue(current.qqtAccessToken, target, httpsRequestText, current.qqtSessionCookie) }
   catch (error) {
     if (!current.yunpanSession) throw error
     if (error instanceof QqtTicketEmpty) {
@@ -82,7 +90,7 @@ export async function issueAccountQqtTicket(rec: AccountRecord, target: Target,
       if (!dependencies.isAuthenticated || await dependencies.isAuthenticated(current.qqtAccessToken)) throw error
     } else if (!(error instanceof QqtTicketRejected)) throw error
     current = await dependencies.renew(current, true)
-    return dependencies.issue(current.qqtAccessToken!, target)
+    return dependencies.issue(current.qqtAccessToken!, target, httpsRequestText, current.qqtSessionCookie)
   }
 }
 
@@ -149,7 +157,7 @@ export async function collect10086CookieByQqtTicket(args: { ticket: string; phon
     collectWxCookies(response, jar, expiries)
     if (response.statusCode >= 300 && response.statusCode < 400) {
       const location = response.headers.location
-      if (hop >= 3 || typeof location !== 'string') throw new Error('10086 SSO 跳转异常')
+      if (hop >= MAX_WX_SSO_REDIRECTS || typeof location !== 'string') throw new Error('10086 SSO 跳转异常')
       url = assertWxUrl(new URL(location, url).toString())
       continue
     }

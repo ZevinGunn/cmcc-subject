@@ -1,12 +1,11 @@
 import BrandLogo from '@/components/BrandLogo'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, ArrowRightLeft, Loader2, Play, RefreshCw, Square } from 'lucide-react'
 import MessageDialog, { type MessageDialogState } from '@/components/MessageDialog'
 import V2ConfirmDialog from '@/v2/components/V2ConfirmDialog'
 import { requestApiData } from '@/v2/lib/api'
-import { PUZZLE_ROUNDS, planPuzzleTarget, puzzleCount, type PuzzleSnapshot } from '../../shared/wedPuzzlePlanner'
-import type { PuzzleJobInput, publicPuzzleJob } from '../../api/services/wedPuzzleJobs'
+import { PUZZLE_ROUNDS, planPuzzleTarget, puzzleCount, type PuzzleSnapshot, type PuzzleJobInput, type PublicPuzzleJob as Job } from '../../shared/wedPuzzlePlanner'
 
 type Account = {
   id: string
@@ -14,15 +13,15 @@ type Account = {
   hasCookie: boolean
   canRecover?: boolean
 }
-type Job = NonNullable<ReturnType<typeof publicPuzzleJob>>
 const button = 'inline-flex min-h-9 items-center justify-center gap-1.5 rounded-md border border-zinc-300 bg-white px-3 text-sm text-zinc-700 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-40'
 const field = 'h-10 min-w-0 w-full rounded-md border border-zinc-300 bg-white px-2 text-sm text-zinc-900'
 const post = <T,>(path: string, body: unknown) => requestApiData<T>(`/api/wed-puzzle${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 export default function WedPuzzlePool() {
   const [params] = useSearchParams()
+  const isAdminPanel = useLocation().pathname.startsWith('/v2/')
   const fromPage = params.get('from')
   const publicBack = `/public${params.get('link') ? `?link=${encodeURIComponent(params.get('link')!)}` : ''}`
-  const back = fromPage === 'users' ? '/users' : fromPage === 'v2-users' ? '/v2/users' : fromPage === 'v2' ? '/v2/benefits' : fromPage === 'home' ? '/' : publicBack
+  const back = fromPage === 'users' ? '/users' : fromPage === 'v2-users' ? '/v2/users' : fromPage === 'v2' ? '/v2/benefits' : fromPage === 'home' ? '/' : isAdminPanel ? '/v2/benefits' : publicBack
   const [accounts, setAccounts] = useState<Account[]>([])
   const [selected, setSelected] = useState<string[]>([])
   const [targets, setTargets] = useState<string[]>([])
@@ -51,7 +50,7 @@ export default function WedPuzzlePool() {
       if (!alive.current) return
       setAccounts(data.accounts); setSelected(data.accounts.filter(row => row.hasCookie || row.canRecover).map(row => row.id)); setJob(data.job)
       if (data.job) {
-        setPool(data.job.pool as PuzzleSnapshot[])
+        setPool(data.job.pool)
         const saved = data.job.input
         setSelected(saved.accountIds.filter(id => data.accounts.some(a => a.id === id)))
         setTargets(saved.targetIds.filter(id => data.accounts.some(a => a.id === id)))
@@ -70,7 +69,7 @@ export default function WedPuzzlePool() {
         const data = await requestApiData<{ job: Job | null }>('/api/wed-puzzle/jobs')
         if (!stopped) {
           setJob(data.job)
-          if (data.job?.pool.length) setPool(data.job.pool as PuzzleSnapshot[])
+          if (data.job?.pool.length) setPool(data.job.pool)
           pollError.current = false
         }
       } catch (e) {
@@ -155,10 +154,10 @@ export default function WedPuzzlePool() {
   }
   const valid = mode === 'auto' ? targets.length > 0 && ready : mode === 'transfer' ? ready && sender && receiver && sender !== receiver && count >= 1 && count <= 100 : receiver && token.trim()
   const options = <><option value="">请选择号码</option>{accounts.filter(row => selected.includes(row.id)).map(row => <option key={row.id} value={row.id}>{row.label}</option>)}</>
-  return <main className="brand-page min-h-screen px-3 py-4 text-zinc-900 sm:p-6">
+  return <main className={isAdminPanel ? 'panel-puzzle text-zinc-900' : 'brand-page min-h-screen px-3 py-4 text-zinc-900 sm:p-6'}>
     <div className="mx-auto max-w-6xl space-y-5">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <div><Link to={back} className="mb-2 inline-flex items-center gap-1 text-sm text-zinc-500"><ArrowLeft size={15} />返回{back.includes('users') ? '用户管理' : back.includes('benefits') ? '权益活动' : '账号列表'}</Link><h1 className="flex items-center gap-2 text-xl font-semibold"><BrandLogo className="h-7 w-7" />周三拼图号码池</h1></div>
+        <div><Link to={back} className="mb-2 inline-flex items-center gap-1 text-sm text-zinc-500"><ArrowLeft size={15} />返回{back.includes('users') ? '用户管理' : back.includes('benefits') ? '权益活动' : '账号列表'}</Link><h1 className="flex items-center gap-2 text-xl font-semibold">{!isAdminPanel && <BrandLogo className="h-7 w-7" />}周三拼图号码池</h1></div>
         <button className={button} onClick={() => void refresh()} disabled={!!busy || !!unsettled || !selected.length}>{busy ? <Loader2 size={16} className="animate-spin motion-reduce:animate-none" /> : <RefreshCw size={16} />}{busy && busy.startsWith('同步') ? busy : '同步拼图库存'}</button>
       </header>
       <section className="flex flex-wrap gap-x-6 gap-y-2 border-y border-zinc-200 py-3 text-sm" aria-label="号码池汇总">

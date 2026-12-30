@@ -2,7 +2,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { encryptJson, decryptJson } from './cryptoBox.js'
-import { StarbucksError, maskStarbucksValue, type StarbucksSession, type StoredStarbucksCoupon } from './starbucksProtocol.js'
+import { StarbucksError } from './starbucksError.js'
+import { maskStarbucksValue, type StarbucksSession, type StoredStarbucksCoupon } from './starbucksProtocol.js'
 import { effectiveCouponStatus, type StarbucksAccount } from '../../shared/starbucks.js'
 
 export type StoredStarbucksAccount = {
@@ -11,6 +12,19 @@ export type StoredStarbucksAccount = {
 }
 export class StarbucksStore {
   constructor(readonly directory = process.env.STARBUCKS_DATA_DIR || path.resolve('data/starbucks/accounts')) {}
+  device(owner: string, phone: string): Record<string, string> {
+    const file = path.join(this.directory, 'devices.local')
+    const devices = fs.existsSync(file) ? decryptJson<Record<string, Record<string, string>>>(fs.readFileSync(file, 'utf8')) : {}
+    const key = crypto.createHash('sha256').update(owner + ':' + phone).digest('hex')
+    if (devices[key]) return { ...devices[key] }
+    const device = { os_name: 'Android', language: 'zh', timezone: 'Asia/Shanghai', id: crypto.randomBytes(16).toString('hex'), app_version: '10.32.0' }
+    devices[key] = device
+    fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 })
+    const temporary = file + '.' + crypto.randomUUID() + '.tmp'
+    try { fs.writeFileSync(temporary, encryptJson(devices), { mode: 0o600, flag: 'wx' }); fs.renameSync(temporary, file) }
+    finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary) }
+    return { ...device }
+  }
   private file(owner: string) { return path.join(this.directory, `${crypto.createHash('sha256').update(owner).digest('hex')}.local`) }
   read(owner: string): StoredStarbucksAccount[] {
     const file = this.file(owner)

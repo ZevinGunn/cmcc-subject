@@ -17,6 +17,16 @@ async function run() {
     /INVALID_DATABASE_URL/,
   )
 
+  const databaseUrl = 'postgresql://user:p%40ss@127.0.0.1:5432/cmcc?schema=public&sslmode=require'
+  const limited = new URL(runtimeTest.withPrismaConnectionLimit(databaseUrl))
+  assert.equal(limited.searchParams.get('connection_limit'), '8')
+  assert.equal(limited.searchParams.get('schema'), 'public')
+  assert.equal(limited.searchParams.get('sslmode'), 'require')
+  assert.equal(limited.password, 'p%40ss')
+  assert.equal(new URL(runtimeTest.withPrismaConnectionLimit(databaseUrl + '&connection_limit=4')).searchParams.get('connection_limit'), '4')
+  assert.equal(new URL(runtimeTest.withPrismaConnectionLimit('postgres://user:pass@localhost/cmcc')).searchParams.get('connection_limit'), '8')
+  assert.throws(() => runtimeTest.withPrismaConnectionLimit('mysql://localhost/cmcc'), /INVALID_DATABASE_URL/)
+
   const validKey = Buffer.alloc(32, 7).toString('base64')
   runtimeTest.assertEncryptionKey(validKey)
 

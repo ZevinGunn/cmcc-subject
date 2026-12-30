@@ -12,7 +12,7 @@ async function request(path, options = {}) {
 }
 
 export const api = {
-  catalog: (type = 'business') => request(`/api/catalog?type=${encodeURIComponent(type)}`),
+  catalog: (type = 'business') => request(type === 'shanxi' ? '/api/shanxi/catalog' : `/api/catalog?type=${encodeURIComponent(type)}`),
   adminSession: () => request('/api/admin/session'),
   login: (password) => request('/api/admin/login', {
     method: 'POST',

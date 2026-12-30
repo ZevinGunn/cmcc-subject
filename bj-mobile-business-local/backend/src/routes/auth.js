@@ -71,7 +71,7 @@ router.post('/session/validate', async (req, res, next) => {
     }
     const userInfo = await getOnlineUserInfo(session)
     if (!userInfo.ok) {
-      return fail(res, 401, '北京移动登录缓存已失效，请重新登录', 'LOGIN_SESSION_EXPIRED')
+      return fail(res, 401, userInfo.message || '北京移动登录缓存已失效，请重新登录', userInfo.errorCode || 'LOGIN_SESSION_EXPIRED', { raw: userInfo.raw })
     }
     const actualPhone = String(userInfo.data?.mobile || '').replace(/\D/g, '')
     if (expectedPhone && actualPhone && expectedPhone !== actualPhone) {
@@ -211,9 +211,11 @@ router.post('/login', async (req, res, next) => {
       login: login.data,
       portal: token.data,
       userInfo: userInfo.data,
-    })
+    }, { raw: userInfo.raw })
   } catch (e) {
     next(e)
+  } finally {
+    saveSessions()
   }
 })
 

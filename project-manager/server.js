@@ -3,10 +3,12 @@ import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from
 import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createReadStream, existsSync } from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import {redirectShanxi,publicPrefix as shanxiPrefix} from "./shanxi-gateway.js";
 import { isIP } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { NotificationHub } from "./notifications/hub.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 await loadEnv(path.join(__dirname, ".env"));
@@ -97,6 +99,8 @@ validateServiceManifest();
 
 await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
 await ensureAdminStore();
+const notificationHub = process.env.PROJECT_MANAGER_NO_LISTEN === '1' ? null
+  : await new NotificationHub({ root: rootDir, runtimeDir }).init();
 
 async function loadEnv(filePath) {
   if (!existsSync(filePath)) return;
@@ -1497,8 +1501,63 @@ async function projectCheck(project) {
   };
 }
 
+function cpuSnapshot() {
+  return os.cpus().reduce((summary, cpu) => {
+    const times = cpu.times || {};
+    const total = Object.values(times).reduce((sum, value) => sum + Number(value || 0), 0);
+    summary.total += total;
+    summary.idle += Number(times.idle || 0);
+    return summary;
+  }, { total: 0, idle: 0 });
+}
+
+async function hostMetrics() {
+  const before = cpuSnapshot();
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  const after = cpuSnapshot();
+  const totalDelta = Math.max(1, after.total - before.total);
+  const idleDelta = Math.max(0, after.idle - before.idle);
+  const cpuPercent = Math.min(100, Math.max(0, (1 - idleDelta / totalDelta) * 100));
+  const totalBytes = os.totalmem();
+  const freeBytes = os.freemem();
+  const diskResult = await runFile("/bin/df", ["-kP", rootDir], { timeout: 5000 });
+  let disk = null;
+  if (diskResult.ok) {
+    const line = diskResult.stdout.trim().split(/\r?\n/).at(-1) || "";
+    const fields = line.trim().split(/\s+/);
+    if (fields.length >= 6) {
+      const totalDisk = Number(fields[1]) * 1024;
+      const usedDisk = Number(fields[2]) * 1024;
+      const availableDisk = Number(fields[3]) * 1024;
+      if ([totalDisk, usedDisk, availableDisk].every(Number.isFinite)) {
+        disk = {
+          totalBytes: totalDisk,
+          usedBytes: usedDisk,
+          availableBytes: availableDisk,
+          percent: Math.min(100, Math.max(0, Number.parseInt(fields[4], 10) || 0)),
+        };
+      }
+    }
+  }
+  return {
+    sampledAt: new Date().toISOString(),
+    hostname: os.hostname(),
+    platform: `${process.platform} ${os.release()}`,
+    uptimeSeconds: Math.floor(os.uptime()),
+    load: os.loadavg().map((value) => Number(value.toFixed(2))),
+    cpu: { percent: Number(cpuPercent.toFixed(1)), cores: os.cpus().length },
+    memory: {
+      totalBytes,
+      freeBytes,
+      usedBytes: Math.max(0, totalBytes - freeBytes),
+      percent: Number(((1 - freeBytes / totalBytes) * 100).toFixed(1)),
+    },
+    disk,
+  };
+}
+
 async function statusPayload() {
-  const pm2List = await pm2Jlist();
+  const [pm2List, hostMetricsData] = await Promise.all([pm2Jlist(), hostMetrics()]);
   const byName = new Map(pm2List.map((item) => [item.name, item]));
   const statuses = await Promise.all(projects.map(async (project) => {
     const pm = byName.get(project.backend.pm2Name);
@@ -1516,7 +1575,7 @@ async function statusPayload() {
       url: project.publicUrl || `https://${project.domain}/`,
     };
   }));
-  return { groups: config.groups, projects: statuses, jobs: await readOperationLogs(30), manager: { port, host } };
+  return { groups: config.groups, projects: statuses, jobs: await readOperationLogs(30), manager: { port, host }, host: hostMetricsData };
 }
 
 function operationView(operation) {
@@ -1707,6 +1766,31 @@ async function restartService(service) {
   return runFile(pm2, ["restart", service.pm2Name, "--update-env"]);
 }
 
+async function executeShanxiPair(action, service, setStage) {
+  const names = action === "stop" ? ["shanxi-public", "shanxi-tunnel"] : ["shanxi-tunnel", "shanxi-public"];
+  const steps = [];
+  for (const name of names) {
+    setStage(`${action}:${name}`);
+    const listed = (await pm2Jlist()).some((item) => item.name === name);
+    const args = action === "start"
+      ? (listed ? ["start", name, "--update-env"] : ["startOrRestart", ecosystemFile, "--only", name, "--update-env"])
+      : action === "restart"
+        ? (listed ? ["restart", name, "--update-env"] : ["startOrRestart", ecosystemFile, "--only", name, "--update-env"])
+        : ["stop", name];
+    const result = await runFile(pm2, args);
+    steps.push({ title: `${action} ${name}`, result });
+    if (!result.ok && action !== "stop") break;
+  }
+  if (action === "start" || action === "restart") {
+    setStage("verifying");
+    steps.push({ title: `验证 ${service.name}`, result: await waitForServiceCheck(service) });
+  } else {
+    setStage("verifying");
+    steps.push({ title: `验证 ${service.name}`, result: await verifyServiceStopped(service) });
+  }
+  return aggregateResult(`${action} shanxi-public + shanxi-tunnel`, steps);
+}
+
 async function runConfiguredOperation(operation, label) {
   if (!operation) return commandResult(label, false, "", "该服务未配置此能力");
   const cwd = path.join(rootDir, operation.cwd);
@@ -1876,6 +1960,9 @@ async function rebuildService(service, setStage = () => {}) {
 async function executeServiceAction(service, action, setStage = () => {}) {
   if (!service.capabilities.includes(action)) return commandResult(action, false, "", "service_capability_denied");
   if (service.protected && action === "stop") return commandResult(action, false, "", "protected_service");
+  if (service.id === "shanxi" && ["start", "stop", "restart"].includes(action)) {
+    return executeShanxiPair(action, service, setStage);
+  }
   if (action === "start") {
     setStage("starting");
     const start = await startService(service);
@@ -2148,6 +2235,7 @@ function serveStatic(req, res) {
   let requestPath = urlPath;
   if (["/", "/login"].includes(urlPath)) requestPath = "/v2.html";
   if (urlPath === "/home") requestPath = "/index.html";
+  if (urlPath === "/notifications") requestPath = "/notifications.html";
   if (urlPath === "/v2" || urlPath.startsWith("/v2/")) requestPath = "/v2.html";
   const filePath = path.resolve(publicDir, requestPath.replace(/^\/+/, ""));
   const relative = path.relative(publicDir, filePath);
@@ -2180,7 +2268,13 @@ async function handleApi(req, res) {
   }
 
   if (req.method === "GET" && pathname === "/api/health") {
-    return json(res, 200, { ok: true, service: "project-manager", version: "2.0.0", uptimeSeconds: Math.floor(process.uptime()) });
+    return json(res, 200, { ok: true, service: "project-manager", version: "2.1.0", features: ['notifications-v1', 'heping-auto-login', 'manual-notifications', 'full-tariff-notifications', 'lingxi-command-notifications'], uptimeSeconds: Math.floor(process.uptime()) });
+  }
+
+  const notificationEvent = pathname.match(/^\/api\/internal\/notifications\/([a-z-]+)$/);
+  if (notificationEvent && req.method === 'POST') {
+    if (!notificationHub?.authenticated(req)) return json(res, 403, { error: 'notification_bridge_forbidden' });
+    return json(res, 200, await notificationHub.enqueue(notificationEvent[1], await readJson(req)));
   }
 
   if (req.method === "POST" && pathname === "/api/login") {
@@ -2214,6 +2308,14 @@ async function handleApi(req, res) {
   const currentAdmin = requestAdmin(req);
   if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method) && !sameOrigin(req)) {
     return json(res, 403, { error: "origin_not_allowed" });
+  }
+
+  if (pathname === '/api/v2/notifications') {
+    if (currentAdmin.role !== 'owner') return json(res, 403, { error: 'owner_required' });
+    if (!notificationHub) return json(res, 503, { error: 'notifications_unavailable' });
+    if (req.method === 'GET') return json(res, 200, notificationHub.view());
+    if (req.method === 'PUT') return json(res, 200, await notificationHub.update(await readJson(req)));
+    return json(res, 405, { error: 'method_not_allowed' });
   }
 
   if (req.method === "GET" && pathname === "/api/v2/session") {
@@ -2886,6 +2988,7 @@ server.keepAliveTimeout = 10 * 1000;
 if (process.env.PROJECT_MANAGER_NO_LISTEN !== "1") {
   server.listen(port, host, () => {
     console.log(`project-manager listening on http://${host}:${port}`);
+    notificationHub.start();
   });
 
   process.on("SIGTERM", () => server.close(() => process.exit(0)));
@@ -2914,6 +3017,7 @@ export const testHelpers = {
   stageFrontend,
   trustedAuthRedirect,
   hashAdminPassword,
+  hostMetrics,
   validateFrontendArtifact,
   revokeSessionsForAdmin,
 };

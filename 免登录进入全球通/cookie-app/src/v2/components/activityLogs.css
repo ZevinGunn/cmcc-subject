@@ -1,0 +1,54 @@
+.activity-logs {
+  display: grid; min-width: 0; grid-template-columns: minmax(0,1fr); gap: 14px;
+  background: white; border: 1px solid var(--line); border-radius: 12px; padding: clamp(12px, 2vw, 24px);
+  font-size: 14px; color: var(--ink);
+}
+.panel-app[data-color=dark] .activity-logs { background: #19273c; }
+.activity-logs :is(header, form, footer, .log-actions, .log-meta) {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+}
+.activity-logs :is(header, footer, .log-meta) { justify-content: space-between; }
+.activity-logs h2 { font-size: 17px; font-weight: 600; }
+.activity-logs a { color: var(--brand); display: inline-flex; gap: 5px; align-items: center; }
+.activity-logs a:hover, .log-console button:hover { text-decoration: underline; }
+.activity-logs select, .activity-logs input[type=date] {
+  min-width: 0; min-height: 36px; max-width: 100%; font-size: 14px;
+  border: 1px solid var(--line); color: inherit; padding: 5px 10px; border-radius: 6px; background: transparent;
+}
+.activity-logs .ant-input-affix-wrapper { width: 175px; }
+.activity-logs .log-refresh { margin-left: auto; }
+.activity-logs footer, .log-meta { font-size: 13px; color: var(--muted); }
+.log-meta input { accent-color: var(--brand); vertical-align: middle; }
+.log-console {
+  max-height: clamp(260px, 60dvh, 760px); min-height: 240px; overflow: auto; scrollbar-gutter: stable;
+  background: #0d1726; color: #e3edf9; padding: 4px 16px; border-radius: 9px;
+  font: 13px/1.65 ui-monospace, SFMono-Regular, Consolas, monospace; font-variant-numeric: tabular-nums;
+}
+.log-console li {
+  display: grid; grid-template-columns: 23ch 12ch 5.5em minmax(0, 1fr); gap: 14px; align-items: baseline;
+  padding: 10px 0; overflow-wrap: anywhere;
+}
+.log-console li + li { border-top: 1px solid #223148; }
+.log-console time, .log-result small, .log-console p { color: #9db3ce; }
+.log-console p { padding: 85px 0; text-align: center; }
+.log-console button { color: #bad9ff; text-align: left; font-weight: 600; }
+.log-console strong { color: #ffd38d; font-weight: 500; }
+.log-console [data-state=done] strong { color: #65e2b9; }
+.log-console :is([data-state=failed], [data-state=auth]) strong { color: #ff968e; }
+.log-console :is([data-state=running], [data-state=pending]) strong { color: #8bc6ff; }
+.log-result span { color: #c3d2e7; }
+.log-console small { display: block; font-size: 12px; }
+@media (max-width: 960px) {
+  .log-console li { grid-template-columns: auto 1fr auto; gap: 4px 12px; }
+  .log-result { grid-column: 1/-1; }
+  .log-result span { display: block; text-indent: -1em; padding-left: 1em; }
+}
+@media (max-width: 640px) {
+  .activity-logs { gap: 10px; }
+  .activity-logs form { gap: 7px; }
+  .activity-logs select { width: 100%; }
+  .activity-logs input[type=date], .activity-logs .ant-input-affix-wrapper { flex: 1 1 145px; }
+  .log-console { padding: 6px 12px; }
+  .log-console li { grid-template-columns: 1fr auto; }
+  .log-console time { grid-column: 1/-1; font-size: 12px; }
+}

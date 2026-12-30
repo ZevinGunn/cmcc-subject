@@ -1,17 +1,13 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
+import { readSample } from '../fixtures/read-sample.js';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { makePackageBookProductRequest } from '../src/packageOrderBuilder.js';
 import { makePackageSmsRequest } from '../src/packageOrderBuilder.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const root = path.resolve(__dirname, '../../..');
-const harPath = path.join(root, '星巴克权益订购.har');
+const sampleName = '星巴克权益订购.har';
 
 test('package bookProduct payload reproduces HAR digest and mobile proof', () => {
-  const har = JSON.parse(fs.readFileSync(harPath, 'utf8'));
+  const har = readSample(sampleName);
   const body = JSON.parse(
     har.log.entries.find((item) => item.request.url.includes('/pkg/order/bookProduct')).request
       .postData.text

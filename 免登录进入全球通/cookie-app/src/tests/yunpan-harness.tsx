@@ -13,7 +13,9 @@ function Harness() {
   const credentials = new URLSearchParams(window.location.search).get('credentials')
   if (credentials) {
     const account = toV2Account({ id: 'mock-account', phoneMasked: '138****0000', label: '模拟账号',
-      hasCookie: true, cookieInvalidAt: new Date().toISOString(), hasYunpanSession: true,
+      hasCookie: true, cookieInvalidAt: credentials === 'cmcc' ? undefined : new Date().toISOString(), hasYunpanSession: true,
+      lastLoginMethod: credentials === 'cmcc' ? 'cmcc_sms' : 'yunpan',
+      cookieCheckedAt: credentials === 'cmcc' ? new Date().toISOString() : undefined,
       yunpanSessionCheckedAt: credentials === 'unchecked' ? undefined : new Date().toISOString(),
       yunpanSessionInvalidAt: credentials === 'invalid' ? new Date().toISOString() : undefined,
       updatedAt: new Date().toISOString(), hasCmccAppCookie: true, hasWedRechargeCookie: true })

@@ -486,6 +486,9 @@ def main(argv=None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="只查询并预览一轮，绝不推送")
     args = parser.parse_args(argv)
     setup_logging()
+    if not args.dry_run and (BASE.parent / 'project-manager/runtime/notifications/bridge.json').exists():
+        LOG.error('价格推送已迁移至项目管理台，请在消息推送配置中管理，旧监控不再发送')
+        return 1
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())

@@ -66,7 +66,7 @@ const apps = [
       name: "bmcc-tunnel",
       cwd: "/Users/ZevinGunn/CMCC-PROJECT",
       script: "/opt/homebrew/bin/cloudflared",
-      args: "tunnel --config /Users/ZevinGunn/.cloudflared/cmcc-bmcc.yml run 22aeed61-cece-43a0-b810-7080da91cfb7",
+      args: "tunnel --config /Users/ZevinGunn/.cloudflared/cmcc-bmcc.yml --metrics 127.0.0.1:20242 --edge-ip-version 4 run 22aeed61-cece-43a0-b810-7080da91cfb7",
       env: { NODE_ENV: "production" },
       kill_timeout: 35000,
     },

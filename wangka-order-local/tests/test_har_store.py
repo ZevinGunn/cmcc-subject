@@ -1,15 +1,13 @@
-import os
 import unittest
 
 from app.har_store import HarStore
 
-
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tests.fixtures import mock_root
 
 
 class HarStoreTest(unittest.TestCase):
     def setUp(self):
-        self.store = HarStore(ROOT)
+        self.store = HarStore(mock_root(self.addCleanup))
 
     def test_kcard_home_contains_sms_infos(self):
         data = self.store.kcard_home()

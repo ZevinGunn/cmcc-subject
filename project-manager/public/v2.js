@@ -1153,6 +1153,7 @@ function renderSidebar() {
         ${renderLinks(workspaceRoutes)}
         <p class="nav-label">系统管理</p>
         ${renderLinks(systemRoutes)}
+        ${state.session?.admin?.role === 'owner' ? `<a class="nav-link" href="/notifications">${icon('logs')}<span>消息推送配置</span></a>` : ''}
       </nav>
       <footer class="sidebar-footer">
         <div class="sidebar-meta"><span class="environment-state"><span class="environment-dot"></span>管理节点</span><span>${state.lastUpdated ? relativeTime(state.lastUpdated) : "未同步"}</span></div>
@@ -2676,6 +2677,7 @@ document.addEventListener("submit", async (event) => {
   try {
     await api("/api/login", { method: "POST", body: JSON.stringify({ username, password }) });
     const next = new URLSearchParams(location.search).get("next");
+    if (next === '/notifications' || next === '/notifications?from=home') { location.replace(next); return; }
     const target = next?.startsWith("/v2") && !next.startsWith("/v2/login") ? next : "/v2";
     history.replaceState({}, "", target);
     const routeState = routeStateFromLocation();
